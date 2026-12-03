@@ -1,5 +1,5 @@
 import * as T from './three.module.js';
-import {santaMaze,santaCellSize,santaTasks,santaBlocked} from './santa-rules.js?v=18';
+import {santaMaze,santaCellSize,santaTasks,santaBlocked} from './santa-rules.js?v=19';
 
 export function makeSantaMaze(makeAvatar){
   const scene=new T.Scene();
@@ -59,14 +59,38 @@ export function makeSantaMaze(makeAvatar){
   });
   const remote=new Map();
   let resetKey=null,position={x:0,z:0},started=false;
+  const santaSamples=[];
+  const playbackDelay=250;
+  let playbackTime=0,sampleReceivedAt=0;
   function receive(game,id){
     const self=game.racers.find(p=>p.id===id);
     if(resetKey!==game.start){
       resetKey=game.start;
       position={x:self?.x??5.7,z:self?.z??5.7};
       santa.position.set(game.santa.x,1.4,game.santa.z);
+      santaSamples.length=0;
+      playbackTime=game.tick-playbackDelay;
       started=true;
     }else if(self?.alive&&Math.hypot(self.x-position.x,self.z-position.z)>2.4)position={x:self.x,z:self.z};
+    if(!santaSamples.length||game.tick>santaSamples.at(-1).tick){
+      santaSamples.push({tick:game.tick,...game.santa});
+      sampleReceivedAt=performance.now();
+      if(santaSamples.length>16)santaSamples.shift();
+    }
+  }
+  function moveSantaSprite(dt,running){
+    const latest=santaSamples.at(-1);
+    const expected=latest.tick+performance.now()-sampleReceivedAt-playbackDelay;
+    const rate=T.MathUtils.clamp(1+(expected-playbackTime)/400,.8,1.3);
+    const limit=latest.tick+(running?120:0);
+    playbackTime=Math.min(limit,playbackTime+dt*1000*rate);
+    while(santaSamples.length>2&&santaSamples[1].tick<=playbackTime)santaSamples.shift();
+    const [a,b]=santaSamples;
+    if(!b)return;
+    const sampleTime=Math.max(a.tick,playbackTime);
+    const fraction=(sampleTime-a.tick)/(b.tick-a.tick);
+    const x=T.MathUtils.lerp(a.x,b.x,fraction),z=T.MathUtils.lerp(a.z,b.z,fraction);
+    if(fraction<=1||!santaBlocked(x,z,.32)){santa.position.x=x;santa.position.z=z}
   }
   function draw(renderer,game,id,dt,look,keys,flash){
     const self=game.racers.find(p=>p.id===id);
@@ -86,8 +110,7 @@ export function makeSantaMaze(makeAvatar){
     light.visible=flash;
     for(const [i,station] of stations.entries())station.material=self?.tasks?.includes(i)?doneLight:readyLight;
     const easing=1-Math.exp(-dt*13);
-    santa.position.x+=(game.santa.x-santa.position.x)*easing;
-    santa.position.z+=(game.santa.z-santa.position.z)*easing;
+    if(santaSamples.length)moveSantaSprite(dt,game.phase==='running');
     for(const p of game.racers){
       if(p.id===id)continue;
       if(!remote.has(p.id)){const art=makeAvatar(p.id);art.position.set(p.x,0,p.z);scene.add(art);remote.set(p.id,art)}
@@ -104,7 +127,7 @@ export function makeSantaMaze(makeAvatar){
       const distance=Math.hypot(view.x-item.x,view.z-item.z);
       if(distance<best&&!self.tasks?.includes(item.id)){best=distance;task=item}
     }
-    return {distance:Math.hypot(view.x-game.santa.x,view.z-game.santa.z),task};
+    return {distance:Math.hypot(view.x-santa.position.x,view.z-santa.position.z),task};
   }
   return {receive,draw,position:()=>position};
 }

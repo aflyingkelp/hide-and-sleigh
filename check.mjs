@@ -117,6 +117,24 @@ const insideEdge={x:sledInner+.6,z:0,vx:-12,vz:0,yaw:Math.PI/2};
 driveSled(insideEdge,0,1,.032,true);
 assert.ok(insideEdge.x>=sledInner+.56);
 const {newSantaMatch,advanceSanta,completeSantaTask,santaTasks,santaMaze,santaBlocked}=await import('./client/santa-rules.js');
+const chasing=new Set(['a','b']);
+function simulateSanta(intervals,end){
+  const game=newSantaMatch([...chasing],0);
+  for(let now=0,i=0;now<end&&game.phase==='running';i++){
+    now=Math.min(end,now+intervals[i%intervals.length]);
+    advanceSanta(game,now,chasing);
+    assert.equal(santaBlocked(game.santa.x,game.santa.z,.32),false);
+  }
+  return game;
+}
+const steady=simulateSanta([40],12000);
+const irregular=simulateSanta([145,375,75,480],12000);
+assert.equal(irregular.tick,12000);
+assert.ok(Math.hypot(steady.santa.x-irregular.santa.x,steady.santa.z-irregular.santa.z)<.04);
+advanceSanta(irregular,11700,chasing);
+assert.equal(irregular.tick,12000);
+assert.equal(simulateSanta([145,375,75,480],90000).racers.every(p=>!p.alive),true);
+console.log('PASS: Santa follows the maze and keeps pace under uneven and out-of-order updates.');
 const maze=newSantaMatch(['a','b'],1000);
 assert.ok(santaMaze.some(row=>row.some(tile=>tile===0)));
 assert.equal(santaTasks.length,20);

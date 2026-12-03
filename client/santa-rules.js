@@ -50,9 +50,9 @@ export function santaBlocked(x,z,r=.28){
   }
   return false;
 }
-function santaClear(a,b){
+function santaClear(a,b,r=.28){
   const steps=Math.ceil(Math.hypot(a.x-b.x,a.z-b.z)/.24)||1;
-  for(let j=1;j<=steps;j++)if(santaBlocked(a.x+(b.x-a.x)*j/steps,a.z+(b.z-a.z)*j/steps))return false;
+  for(let j=1;j<=steps;j++)if(santaBlocked(a.x+(b.x-a.x)*j/steps,a.z+(b.z-a.z)*j/steps,r))return false;
   return true;
 }
 export function newSantaMatch(ids,now){
@@ -71,7 +71,9 @@ function santaRoute(match){
     const target=players.find(p=>Math.floor(p.x/santaCellSize)===x&&Math.floor(p.z/santaCellSize)===z);
     if(target){
       const step=next.get(key);
-      return step?santaCenter(...step):target;
+      if(!step)return target;
+      const nextCenter=santaCenter(...step);
+      return santaClear(match.santa,nextCenter,.32)?nextCenter:santaCenter(...origin);
     }
     for(const [dx,dz] of santaMoves){
       const move=[x+dx,z+dz],id=move.join();
@@ -81,34 +83,47 @@ function santaRoute(match){
   }
   return null;
 }
-export function advanceSanta(match,now,ids){
-  if(match.phase==='ended')return;
-  for(const p of match.racers)if(!ids.has(p.id))p.alive=false;
-  if(now-match.start>4500){
-    let target=match.santaTarget;
-    if(!target||Math.hypot(target.x-match.santa.x,target.z-match.santa.z)<.14){
-      const next=santaRoute(match);
-      match.santaTarget=target=next?{x:next.x,z:next.z}:null;
-    }
-    if(target){
-      const dx=target.x-match.santa.x,dz=target.z-match.santa.z;
-      const length=Math.hypot(dx,dz);
-      const travel=Math.min(length,Math.min(.24,Math.max(0,(now-match.tick)/1000))*(3.35+(now-match.start)/190000));
-      if(length>.01){
-        const x=match.santa.x+dx/length*travel,z=match.santa.z+dz/length*travel;
-        if(!santaBlocked(x,z,.32)){match.santa.x=x;match.santa.z=z}
-        else if(!santaBlocked(x,match.santa.z,.32))match.santa.x=x;
-        else if(!santaBlocked(match.santa.x,z,.32))match.santa.z=z;
-      }
-    }
-  }
-  match.tick=now;
+function catchSantaRacers(match){
   for(const p of match.racers){
     if(!p.alive)continue;
     if(Math.hypot(p.x-match.santa.x,p.z-match.santa.z)<.88&&santaClear(p,match.santa)){
       p.alive=false;
     }
   }
+}
+export function advanceSanta(match,now,ids){
+  if(match.phase==='ended')return;
+  now=Math.max(now,match.tick);
+  for(const p of match.racers)if(!ids.has(p.id))p.alive=false;
+  catchSantaRacers(match);
+  const end=Math.min(now,match.deadline);
+  let cursor=Math.max(match.tick,match.start+4500,end-1000);
+  while(cursor<end&&match.racers.some(p=>p.alive)){
+    const santa=match.santa;
+    if(!match.santaTarget){
+      const next=santaRoute(match);
+      if(!next)break;
+      match.santaTarget={x:next.x,z:next.z};
+    }
+    const target=match.santaTarget;
+    const distance=Math.hypot(target.x-santa.x,target.z-santa.z);
+    const speed=(3.35+(cursor-match.start)/190000)/1000;
+    const duration=Math.min(40,end-cursor);
+    const travel=speed*duration;
+    if(distance<=travel&&santaClear(santa,target,.32)){
+      santa.x=target.x;santa.z=target.z;
+      match.santaTarget=null;
+      cursor+=Math.max(1,distance/speed);
+    }else{
+      const amount=Math.min(1,travel/distance);
+      const x=santa.x+(target.x-santa.x)*amount,z=santa.z+(target.z-santa.z)*amount;
+      if(!santaBlocked(x,z,.32)){santa.x=x;santa.z=z}
+      else match.santaTarget=null;
+      cursor+=duration;
+    }
+    catchSantaRacers(match);
+  }
+  match.tick=now;
   if(now>=match.deadline||!match.racers.some(p=>p.alive)||match.racers.some(p=>p.score===santaTasks.length)){
     match.phase='ended';
     const score=Math.max(0,...match.racers.map(p=>p.score));
