@@ -1,5 +1,5 @@
 import * as T from './three.module.js';
-import {sledOuter,sledInner,sledRadius,sledBlast,driveSled,clampSledToRink,followSledPose,sledAngleDelta} from './sled-rules.js?v=22';
+import {sledOuter,sledInner,sledEdgeInset,sledOpenEdge,sledRadius,sledBlast,driveSled,clampSledToRink,followSledPose,sledAngleDelta} from './sled-rules.js?v=23';
 
 export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
   const scene=new T.Scene();
@@ -65,13 +65,21 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
   disc(new T.CircleGeometry(outer+2,80),solid('#173247'),scene,-.88);
   if(!battle)iceDisc(new T.RingGeometry(sledInner,outer,80),'#75a6ba');
   const center=iceDisc(new T.CircleGeometry(battle?outer:sledInner+.02,80),battle?'#928dbd':'#668fa6');
+  const perimeter=outer-sledEdgeInset;
+  disc(new T.RingGeometry(perimeter-.09,perimeter+.09,96),solid('#d8edf4'),scene,.019);
+  const openEdge=new T.Group();
+  if(!battle){
+    scene.add(openEdge);
+    disc(new T.CircleGeometry(sledInner,80),solid('#132c3e'),openEdge,-.72);
+    disc(new T.RingGeometry(sledInner,sledOpenEdge,96),solid('#284e66'),openEdge,.011);
+    disc(new T.RingGeometry(sledOpenEdge-.1,sledOpenEdge+.1,96),new T.MeshBasicMaterial({color:0xffc476}),openEdge,.022);
+  }
   const freezeLines=new T.Group();scene.add(freezeLines);
   for(let i=0;i<15;i++){
     const a=i*2.399, r=2+(i%5)*1.49;
     const scratch=box(1.5+i%4,.014,.045,'#82b9c8',freezeLines,Math.cos(a)*r,.019,Math.sin(a)*r);
     scratch.rotation.y=a*.61;
   }
-  if(!battle)disc(new T.RingGeometry(sledInner-.02,sledInner+.13,80),solid('#c6e6fb'),scene,.023);
   disc(new T.RingGeometry(outer*.77-.05,outer*.77+.05,80),solid('#a4d1e4'),scene,.017);
   if(battle){
     disc(new T.RingGeometry(2.3,2.48,48),solid('#f4c883'),scene,.025);
@@ -289,6 +297,7 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
     const renderKey=match.heat+':'+match.receivers.map(r=>r.x+','+r.z).join(';');
     if(renderKey!==key){key=renderKey;rebuild(match)}
     center.visible=freezeLines.visible=match.phase!=='lap';
+    openEdge.visible=match.phase==='lap';
     const inBlast=['blast','ended'].includes(match.phase);
     for(const [index,model] of receiverModels.entries()){
       const claim=match.receivers[index].claim;
@@ -327,10 +336,10 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
       if(battle){
         if(driverChanged)chaseYaw=pose.yaw;
         const turn=pose.yaw-chaseYaw;
-        chaseYaw+=Math.atan2(Math.sin(turn),Math.cos(turn))*(1-Math.exp(-dt*7));
-        const x=pose.x+Math.sin(chaseYaw)*6.4,z=pose.z+Math.cos(chaseYaw)*6.4;
+        chaseYaw+=Math.atan2(Math.sin(turn),Math.cos(turn))*(1-Math.exp(-dt*14));
+        const x=pose.x+Math.sin(chaseYaw)*5.7,z=pose.z+Math.cos(chaseYaw)*5.7;
         const inset=Math.min(1,(outer-.6)/Math.max(1,Math.hypot(x,z)));
-        camera.position.lerp(translation.set(x*inset,4.6,z*inset),driverChanged?1:1-Math.exp(-dt*12));
+        camera.position.lerp(translation.set(x*inset,4.4,z*inset),driverChanged?1:1-Math.exp(-dt*16));
         camera.lookAt(pose.x+forwardX*2.1,.72,pose.z+forwardZ*2.1);
       }else{
         camera.position.set(pose.x+forwardX*.17,1.55,pose.z+forwardZ*.17);

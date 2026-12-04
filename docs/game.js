@@ -1,7 +1,7 @@
 import * as T from './three.module.js';
 import {boxes,props,buildings,trees,lamps,TYPES,blocked,spawn,rocketCooldown,tauntNames,trapBeats,trapWindow,trapDuration} from './world.js';
-import {makeSledArena} from './sled.js?v=22';
-import {presentGoal,sledOuter} from './sled-rules.js?v=22';
+import {makeSledArena} from './sled.js?v=23';
+import {presentGoal,sledOuter} from './sled-rules.js?v=23';
 import {makeSantaMaze} from './santa.js?v=20';
 import {santaRushTasks,santaTasks} from './santa-rules.js?v=20';
 const $=id=>document.getElementById(id),scene=new T.Scene();scene.background=new T.Color('#010205');scene.fog=new T.FogExp2('#010205',.023);
@@ -917,7 +917,7 @@ function drawSled(dt){
   $('sledTimer').textContent=game.phase==='rush'?seconds.toFixed(1):game.phase==='lap'?Math.ceil(seconds):game.phase==='blast'?'BOOM':'ROUND OVER';
   const alive=game.racers.filter(r=>r.alive).length;
   const receivers=game.receivers.filter(r=>!r.claim).length;
-  const instruction=game.phase==='lap'?'Drive the ring · the center is still hollow'
+  const instruction=game.phase==='lap'?'Follow the ring · the marked inner edge opens when the center freezes'
     :game.phase==='blast'?alive+' left after the blast.'
     :game.phase==='ended'?(game.winner===session.id?'You won!':'See the final scores in the room.')
     :!self?.alive?'Spectating · '+alive+' sleds left'

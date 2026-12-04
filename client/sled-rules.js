@@ -1,5 +1,7 @@
 export const sledOuter=24;
 export const sledInner=13;
+export const sledEdgeInset=.63;
+export const sledOpenEdge=sledInner+.57;
 export const sledIntro=4200;
 export const sledRush=10000;
 export const sledBlast=1600;
@@ -24,7 +26,7 @@ function sledHeat(match,now){
   const offset=match.heat*.69;
   racers.forEach((r,i)=>{
     const angle=offset+2*Math.PI*i/racers.length;
-    Object.assign(r,{x:sledLane*Math.cos(angle),z:sledLane*Math.sin(angle),yaw:-angle-Math.PI,turnRate:0,
+    Object.assign(r,{x:sledLane*Math.cos(angle),z:sledLane*Math.sin(angle),yaw:-angle-Math.PI,driveSpeed:0,
       vx:0,vz:0,gift:true,ax:0,az:0,inputAt:now});
   });
   match.receivers=Array.from({length:racers.length-1},(_,i)=>{
@@ -35,31 +37,34 @@ function sledHeat(match,now){
   return match;
 }
 export function driveSled(racer,turn,throttle,dt,hollow=false,outer=sledOuter){
-  const steps=Math.max(1,Math.ceil(dt*120));
-  for(let i=0;i<steps;i++)driveSledStep(racer,turn,throttle,dt/steps,hollow,outer);
+  if(dt<=0)return;
+  const steps=Math.ceil(dt*125);
+  const step=dt/steps;
+  // Older rounds store their forward speed in the velocity vector.
+  racer.driveSpeed??=-racer.vx*Math.sin(racer.yaw)-racer.vz*Math.cos(racer.yaw);
+  for(let i=0;i<steps;i++)driveSledStep(racer,turn,throttle,step,hollow,outer);
 }
 function driveSledStep(racer,turn,throttle,dt,hollow,outer){
-  const speed=Math.hypot(racer.vx,racer.vz);
-  const signedSpeed=-racer.vx*Math.sin(racer.yaw)-racer.vz*Math.cos(racer.yaw);
-  const desiredTurn=turn*(1.35+.78*Math.min(speed/8,1))*(signedSpeed<-.5?-1:1);
-  racer.turnRate=(racer.turnRate||0)+(desiredTurn-(racer.turnRate||0))*(1-Math.exp(-dt*12));
-  racer.yaw-=racer.turnRate*dt;
-  const forwardX=-Math.sin(racer.yaw),forwardZ=-Math.cos(racer.yaw);
-  const along=racer.vx*forwardX+racer.vz*forwardZ;
-  const grip=Math.exp(-dt*8.5);
-  const cap=throttle>1?17.5:13.5;
-  let forward=along;
-  if(throttle>0)forward=along>cap?cap+(along-cap)*Math.exp(-dt*7):Math.min(cap,along+(throttle>1?25:20)*dt);
-  else if(throttle<0)forward=along>0?Math.max(0,along-24*dt):Math.max(-4.3,along-8*dt);
-  else forward=along*Math.exp(-dt*1.65);
-  racer.vx=(racer.vx-along*forwardX)*grip+forward*forwardX;
-  racer.vz=(racer.vz-along*forwardZ)*grip+forward*forwardZ;
-  racer.x+=racer.vx*dt;racer.z+=racer.vz*dt;
+  const speed=racer.driveSpeed;
+  const target=throttle>1?14.5:throttle>0?11.2:throttle<0&&speed<=0?-3.8:0;
+  const acceleration=throttle<0&&speed>0?28:throttle>0&&target>speed?20:12.5;
+  const delta=target-speed;
+  racer.driveSpeed=speed+Math.sign(delta)*Math.min(Math.abs(delta),acceleration*dt);
+  // The sled travels along the arc it steers. Releasing the key ends the turn immediately.
+  const yawDelta=-turn*(2.15-.85*Math.min(Math.abs(speed)/14.5,1))*dt;
+  const midway=racer.yaw+yawDelta*.5;
+  racer.yaw+=yawDelta;
+  const x=racer.x,z=racer.z;
+  const travel=(speed+racer.driveSpeed)*.5*dt;
+  racer.x-=Math.sin(midway)*travel;
+  racer.z-=Math.cos(midway)*travel;
   clampSledToRink(racer,hollow,outer);
+  racer.vx=(racer.x-x)/dt;
+  racer.vz=(racer.z-z)/dt;
 }
 export function clampSledToRink(racer,hollow,outer){
   const radial=Math.hypot(racer.x,racer.z);
-  const edge=radial>outer-.63?outer-.63:hollow&&radial<sledInner+.57?sledInner+.57:radial;
+  const edge=radial>outer-sledEdgeInset?outer-sledEdgeInset:hollow&&radial<sledOpenEdge?sledOpenEdge:radial;
   if(edge===radial)return;
   const nx=radial>0?racer.x/radial:1,nz=radial>0?racer.z/radial:0;
   const normalSpeed=racer.vx*nx+racer.vz*nz;
@@ -137,7 +142,7 @@ export function newPresentMatch(ids,now){
   const racers=ids.map((id,i)=>{
     const angle=(i+.31)*2*Math.PI/ids.length;
     return {id,alive:true,score:0,x:9*Math.sin(angle),z:9*Math.cos(angle),yaw:angle,
-      vx:0,vz:0,turnRate:0,ax:0,az:0,inputAt:now};
+      vx:0,vz:0,driveSpeed:0,ax:0,az:0,inputAt:now};
   });
   return {type:'present',phase:'ready',heat:now,start:now,tick:now,go:now+3000,deadline:now+93000,
     winner:null,outer:presentOuter,racers,receivers:[],blasts:[],present:{x:0,z:0,holder:null,guardUntil:0}};
