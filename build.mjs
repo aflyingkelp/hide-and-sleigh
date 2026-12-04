@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 const assets={};for(const name of ['index.html','game.js','world.js','three.module.js','sled.js','sled-rules.js','santa.js','santa-rules.js'])assets['/'+name]=fs.readFileSync('client/'+name,'utf8');
+assets['/menu-background.png']=fs.readFileSync('client/menu-background.png').toString('base64');
 for(const dir of ['avatars','taunts','santa-art'])for(const name of fs.readdirSync('client/'+dir))assets['/'+dir+'/'+name]=fs.readFileSync('client/'+dir+'/'+name).toString('base64');
 const world=fs.readFileSync('client/world.js','utf8').replaceAll('export ','');
 const sled=fs.readFileSync('client/sled-rules.js','utf8').replaceAll('export ','');
