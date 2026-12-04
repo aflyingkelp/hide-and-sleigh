@@ -11,9 +11,10 @@ export const presentGoal=20;
 export const presentOuter=16;
 export const sledInputTimeout=1800;
 const sledLane=18.5;
+const sledTurnSpeed=1.65;
 
 export function newSledMatch(ids,now){
-  return sledHeat({initial:ids.length,heat:0,racers:ids.map(id=>({id,alive:true,score:0}))},now);
+  return sledHeat({matchId:now,initial:ids.length,heat:0,racers:ids.map(id=>({id,alive:true,score:0}))},now);
 }
 function sledHeat(match,now){
   const racers=match.racers.filter(r=>r.alive);
@@ -38,29 +39,23 @@ function sledHeat(match,now){
 }
 export function driveSled(racer,turn,throttle,dt,hollow=false,outer=sledOuter){
   if(dt<=0)return;
-  const steps=Math.ceil(dt*125);
+  const steps=Math.ceil(dt*60);
   const step=dt/steps;
-  // Older rounds store their forward speed in the velocity vector.
-  racer.driveSpeed??=-racer.vx*Math.sin(racer.yaw)-racer.vz*Math.cos(racer.yaw);
-  for(let i=0;i<steps;i++)driveSledStep(racer,turn,throttle,step,hollow,outer);
-}
-function driveSledStep(racer,turn,throttle,dt,hollow,outer){
-  const speed=racer.driveSpeed;
-  const target=throttle>1?14.5:throttle>0?11.2:throttle<0&&speed<=0?-3.8:0;
-  const acceleration=throttle<0&&speed>0?28:throttle>0&&target>speed?20:12.5;
-  const delta=target-speed;
-  racer.driveSpeed=speed+Math.sign(delta)*Math.min(Math.abs(delta),acceleration*dt);
-  // The sled travels along the arc it steers. Releasing the key ends the turn immediately.
-  const yawDelta=-turn*(2.15-.85*Math.min(Math.abs(speed)/14.5,1))*dt;
-  const midway=racer.yaw+yawDelta*.5;
-  racer.yaw+=yawDelta;
-  const x=racer.x,z=racer.z;
-  const travel=(speed+racer.driveSpeed)*.5*dt;
-  racer.x-=Math.sin(midway)*travel;
-  racer.z-=Math.cos(midway)*travel;
-  clampSledToRink(racer,hollow,outer);
-  racer.vx=(racer.x-x)/dt;
-  racer.vz=(racer.z-z)/dt;
+  racer.driveSpeed??=-(racer.vx||0)*Math.sin(racer.yaw)-(racer.vz||0)*Math.cos(racer.yaw);
+  for(let i=0;i<steps;i++){
+    const speed=racer.driveSpeed;
+    const target=throttle>1?14:throttle>0?11:throttle<0&&speed<=0?-3.5:0;
+    const rate=target===0&&throttle<0?31:target>0&&speed<target?22:13;
+    const difference=target-speed;
+    racer.driveSpeed+=Math.sign(difference)*Math.min(Math.abs(difference),rate*step);
+    racer.yaw-=turn*sledTurnSpeed*step;
+    const x=racer.x,z=racer.z;
+    racer.x-=Math.sin(racer.yaw)*racer.driveSpeed*step;
+    racer.z-=Math.cos(racer.yaw)*racer.driveSpeed*step;
+    clampSledToRink(racer,hollow,outer);
+    racer.vx=(racer.x-x)/step;
+    racer.vz=(racer.z-z)/step;
+  }
 }
 export function clampSledToRink(racer,hollow,outer){
   const radial=Math.hypot(racer.x,racer.z);
@@ -76,24 +71,15 @@ export function sledAngleDelta(from,to){
   const delta=to-from;
   return Math.atan2(Math.sin(delta),Math.cos(delta));
 }
-export function followSledPose(visual,motion,target,dt,hollow,outer){
-  // Preserve the current frame's drive motion, then pay down position error separately.
-  const travel=Math.hypot(motion.x,motion.z);
-  visual.x+=motion.x;visual.z+=motion.z;
-  const errorX=target.x-visual.x,errorZ=target.z-visual.z;
+export function alignSledPosition(pose,target,travel,turning,throttle,dt,hollow,outer){
+  const errorX=target.x-pose.x,errorZ=target.z-pose.z;
   const distance=Math.hypot(errorX,errorZ);
-  const ease=1-Math.exp(-dt*5);
-  if(distance>0){
-    const budget=travel>.001?Math.min(2.4*dt,travel*.34):2.4*dt;
-    const correction=Math.min(ease,budget/distance);
-    visual.x+=errorX*correction;visual.z+=errorZ*correction;
-  }
-  visual.yaw+=motion.yaw;
-  const yawError=sledAngleDelta(visual.yaw,target.yaw);
-  const yawBudget=Math.abs(motion.yaw)>.002?Math.abs(motion.yaw)*.35:.8*dt;
-  visual.yaw+=Math.sign(yawError)*Math.min(Math.abs(yawError)*ease,yawBudget);
-  visual.vx=target.vx;visual.vz=target.vz;
-  clampSledToRink(visual,hollow,outer);
+  if(distance<.07||(turning||throttle!==0)&&travel<.001)return;
+  const rate=turning ? .65 : 2.7;
+  const budget=travel>.001?Math.min(rate*dt,travel*.22):rate*dt;
+  const correction=Math.min(distance,budget,distance*dt*4)/distance;
+  pose.x+=errorX*correction;pose.z+=errorZ*correction;
+  clampSledToRink(pose,hollow,outer);
 }
 function driveSledFromInput(racer,at,hollow,outer,carrier=false){
   const fresh=at-racer.inputAt<sledInputTimeout;
@@ -199,11 +185,16 @@ export function deliverSledGift(match,id){
   racer.gift=false;
   return null;
 }
-export function steerSled(match,id,x,z,now){
+export function steerSled(match,id,x,z,now,heading){
   const racer=match.racers.find(r=>r.id===id&&r.alive);
   if(!racer||now<racer.inputAt)return;
   racer.ax=Number.isFinite(x)?Math.max(-1,Math.min(1,x)):0;
   racer.az=Number.isFinite(z)?Math.max(-2,Math.min(1,z)):0;
+  if(Number.isFinite(heading)&&(match.phase==='lap'||match.phase==='rush'||match.phase==='running')){
+    const correction=sledAngleDelta(racer.yaw,heading);
+    const limit=Math.min(.8,.08+Math.max(0,now-racer.inputAt)*.001);
+    racer.yaw+=Math.max(-limit,Math.min(limit,correction));
+  }
   racer.inputAt=now;
 }
 export function removeSledRacer(match,id){

@@ -3,6 +3,21 @@ const sqlite=new DatabaseSync(':memory:');sqlite.exec('PRAGMA foreign_keys=ON');
 class S{constructor(q,a=[]){this.q=q;this.a=a}bind(...a){return new S(this.q,a)}async first(){return sqlite.prepare(this.q).get(...this.a)||null}async all(){return{results:sqlite.prepare(this.q).all(...this.a)}}async run(){return sqlite.prepare(this.q).run(...this.a)}}const env={DB:{prepare:q=>new S(q),async batch(a){sqlite.exec('BEGIN');try{const r=[];for(const q of a)r.push(await q.run());sqlite.exec('COMMIT');return r}catch(e){sqlite.exec('ROLLBACK');throw e}}}};
 const request=async(action,data={})=>{const r=await api(new Request('http://localhost/api/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}),env);return{status:r.status,...await r.json()}};
 assert.equal(buildings.length,24);assert.ok(props.length>250);const queue=[[0,12]],seen=new Set(['0,12']);for(let n=0;n<queue.length;n++){const[x,z]=queue[n];for(const[dx,dz]of[[1,0],[-1,0],[0,1],[0,-1]]){const a=x+dx,b=z+dz,k=a+','+b;if(!seen.has(k)&&!blocked(a,b,.35)){seen.add(k);queue.push([a,b])}}}
+const {boxes,clearVillageMove}=await import('./client/world.js');
+const corner=boxes.map(box=>{
+  const x=box.x+box.w/2,z=box.z+box.d/2;
+  return [{x:x-.55,z:z+.38},{x:x+.38,z:z+.38},{x:x+.38,z:z-.55}];
+}).find(([start,bend,end])=>!blocked(start.x,start.z)&&clearVillageMove(start,bend,.32)&&
+  clearVillageMove(bend,end,.32)&&!clearVillageMove(start,end,.32));
+assert.ok(corner);
+const [cornerStart,cornerBend,cornerEnd]=corner;
+const cornerDriver=await request('create',{name:'Corner driver'});
+sqlite.prepare('UPDATE players SET x=?,z=? WHERE id=?').run(cornerStart.x,cornerStart.z,cornerDriver.id);
+assert.equal((await request('sync',{...cornerDriver,x:cornerEnd.x,z:cornerEnd.z})).moveAccepted,false);
+const traced=await request('sync',{...cornerDriver,moveRound:0,path:[cornerBend,cornerEnd].map(({x,z})=>[x,z])});
+assert.equal(traced.moveAccepted,true);
+assert.equal(traced.players.find(p=>p.id===cornerDriver.id).x,cornerEnd.x);
+console.log('PASS: Hide and Seek accepts a real corner turn and rejects the straight route through the wall.');
 for(const b of buildings)for(const sx of[-1,1])for(const sz of[-1,1])assert.ok(seen.has(Math.round(b.x+sx*b.w*.28)+','+Math.round(b.z+sz*b.d*.28+2))||seen.has(Math.round(b.x+sx*b.w*.28+2)+','+Math.round(b.z+sz*b.d*.28)),'Unreachable room in '+b.name);
 const host=await request('create',{name:'Host'});assert.equal(host.status,200);assert.match(host.code,/^[A-Z2-9]{6}$/);const lonely=await request('start',host);assert.equal(lonely.status,400);const other=await request('join',{name:'Hider',code:host.code});assert.equal(other.status,200);
 assert.equal((await request('sync',{...host,token:'wrong'})).status,401);assert.equal((await request('start',other)).status,403);assert.equal((await request('start',{...host,seeker:host.id})).status,200);
@@ -67,7 +82,7 @@ assert.equal(firstSled.phase,'lap');
 assert.equal(firstSled.receivers.length,1);
 assert.equal((await request('start',sledHost)).status,409);
 const {advanceSled,newSledMatch,steerSled,removeSledRacer,driveSled,deliverSledGift,sledOuter,sledInner}=await import('./client/sled-rules.js');
-const {newPresentMatch,advancePresentMatch,presentGoal,presentOuter,followSledPose}=await import('./client/sled-rules.js');
+const {newPresentMatch,advancePresentMatch,presentGoal,presentOuter,alignSledPosition}=await import('./client/sled-rules.js');
 const battle=newPresentMatch(['a','b'],0);
 const battleIds=new Set(['a','b']);
 const [carrier,thief]=battle.racers;
@@ -161,11 +176,14 @@ assert.ok(Math.hypot(delayedDriver.vx,delayedDriver.vz)<6);
 const visual={x:0,z:0,yaw:0,vx:0,vz:-12};
 for(let i=0;i<60;i++){
   const before=visual.z;
-  const lateServerPose={x:0,z:before+1.7,yaw:0,vx:0,vz:-12};
-  followSledPose(visual,{x:0,z:-.2,yaw:0},lateServerPose,1/60,false,sledOuter);
+  visual.z-=.2;
+  const lateServerPose={x:0,z:before+1.7,yaw:Math.PI};
+  alignSledPosition(visual,lateServerPose,.2,true,1,1/60,false,sledOuter);
   assert.ok(visual.z<before&&visual.z>before-.21);
+  assert.equal(visual.yaw,0);
 }
-console.log('PASS: Sled throttle survives delayed polls and an older snapshot cannot reverse an active visual step.');
+assert.notEqual(newSledMatch(['a','b'],0).matchId,newSledMatch(['a','b'],100).matchId);
+console.log('PASS: Sled throttle survives delayed polls, steering stays local, and a new match starts with fresh movement.');
 const {newSantaMatch,advanceSanta,completeSantaTask,santaTasks,santaMaze,santaBlocked,santaRushTasks,santaBreaker,interactSantaWorkshop,santaLimit}=await import('./client/santa-rules.js');
 const chasing=new Set(['a','b']);
 function simulateSanta(intervals,end){

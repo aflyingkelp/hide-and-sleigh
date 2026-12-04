@@ -1,5 +1,5 @@
 import * as T from './three.module.js';
-import {sledOuter,sledInner,sledEdgeInset,sledOpenEdge,sledRadius,sledBlast,driveSled,clampSledToRink,followSledPose,sledAngleDelta} from './sled-rules.js?v=23';
+import {sledOuter,sledInner,sledEdgeInset,sledOpenEdge,sledRadius,sledBlast,driveSled,clampSledToRink,alignSledPosition,sledAngleDelta} from './sled-rules.js?v=24';
 
 export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
   const scene=new T.Scene();
@@ -218,51 +218,33 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
       return {root,marker,parcel,ring:root.children[0]};
     });
   }
-  let predicted=null,visual=null,receivedTick=-1,driveKey='',lastCameraId='',chaseYaw=0;
-  const inputHistory=[];
+  let localPose=null,localKey='',lastCameraId='',chaseYaw=0;
   const snapshots=[];
   let snapshotHeat=null,remoteTime=-Infinity;
-  function reconcile(match,racer,input,serverNow,dt){
-    const driving=match.phase==='lap'||match.phase==='rush'||match.phase==='running';
-    const key=match.heat+':'+racer.id;
-    if(key!==driveKey){
-      driveKey=key;
-      predicted={...racer};visual={...racer};
-      receivedTick=-1;inputHistory.length=0;
-    }
-    if(!driving)return visual;
+  const heatKey=match=>(match.matchId??'')+':'+match.heat;
+  function heading(match,id){
+    return localKey===heatKey(match)+':'+id?localPose.yaw:undefined;
+  }
+  function driveLocal(match,racer,input,serverNow,dt){
+    const key=heatKey(match)+':'+racer.id;
+    if(localKey!==key){localKey=key;localPose={...racer}}
     const hollow=match.phase==='lap';
-    const lastInput=inputHistory.at(-1);
-    if(!lastInput||lastInput.ax!==input.ax||lastInput.az!==input.az){
-      inputHistory.push({...input,time:Math.max(serverNow,lastInput?.time??serverNow)});
-    }
-    while(inputHistory.length>1&&inputHistory[1].time<serverNow-1000)inputHistory.shift();
-    const throttle=sample=>battle&&match.present.holder===racer.id?Math.min(1,-sample.az):-sample.az;
-    const before={...predicted};
-    driveSled(predicted,input.ax,throttle(input),dt,hollow,outer);
-    const motion={x:predicted.x-before.x,z:predicted.z-before.z,yaw:sledAngleDelta(before.yaw,predicted.yaw)};
-    if(receivedTick<match.tick){
-      receivedTick=match.tick;
-      const replay={...racer};
-      let cursor=match.tick;
-      const end=Math.max(cursor,Math.min(serverNow,cursor+520));
-      let applied=racer;
-      for(const sample of inputHistory){
-        if(sample.time<=cursor){applied=sample;continue}
-        if(sample.time>end)break;
-        driveSled(replay,applied.ax,throttle(applied),(sample.time-cursor)/1000,hollow,outer);
-        cursor=sample.time;
-        applied=sample;
-      }
-      driveSled(replay,applied.ax,throttle(applied),(end-cursor)/1000,hollow,outer);
-      predicted=replay;
-    }
-    followSledPose(visual,motion,predicted,dt,hollow,outer);
-    return visual;
+    if(!hollow&&match.phase!=='rush'&&match.phase!=='running')return localPose;
+    const throttle=battle&&match.present.holder===racer.id?Math.min(1,-input.az):-input.az;
+    const x=localPose.x,z=localPose.z;
+    driveSled(localPose,input.ax,throttle,dt,hollow,outer);
+    const travel=Math.hypot(localPose.x-x,localPose.z-z);
+    const target={...racer};
+    const elapsed=Math.max(0,Math.min(.5,(serverNow-match.tick)/1000));
+    driveSled(target,racer.ax,battle&&match.present.holder===racer.id?Math.min(1,-racer.az):-racer.az,elapsed,hollow,outer);
+    // A snapshot can correct position. The driver's heading comes exclusively from their keys.
+    alignSledPosition(localPose,target,travel,input.ax!==0,throttle,dt,hollow,outer);
+    return localPose;
   }
   function recordSnapshot(match,serverNow){
-    if(snapshotHeat!==match.heat){
-      snapshotHeat=match.heat;snapshots.length=0;remoteTime=-Infinity;
+    const heat=heatKey(match);
+    if(snapshotHeat!==heat){
+      snapshotHeat=heat;snapshots.length=0;remoteTime=-Infinity;
     }
     if(!snapshots.length||snapshots.at(-1).tick<match.tick){
       snapshots.push({tick:match.tick,racers:new Map(match.racers.map(r=>[r.id,r]))});
@@ -293,8 +275,8 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
     recordSnapshot(match,serverNow);
     const local=match.racers.find(r=>r.id===self);
     const observer=local?.alive?local:match.racers.find(r=>r.alive&&r.id===match.present?.holder)||match.racers.find(r=>r.alive);
-    const pose=observer?.id===self?reconcile(match,observer,input,serverNow,dt):observer&&remotePose(observer,match);
-    const renderKey=match.heat+':'+match.receivers.map(r=>r.x+','+r.z).join(';');
+    const pose=observer?.id===self?driveLocal(match,observer,input,serverNow,dt):observer&&remotePose(observer,match);
+    const renderKey=heatKey(match)+':'+match.receivers.map(r=>r.x+','+r.z).join(';');
     if(renderKey!==key){key=renderKey;rebuild(match)}
     center.visible=freezeLines.visible=match.phase!=='lap';
     openEdge.visible=match.phase==='lap';
@@ -330,7 +312,7 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
       model.visible=match.phase==='blast';
     }
     if(pose){
-      const cameraId=match.heat+':'+observer.id;
+      const cameraId=heatKey(match)+':'+observer.id;
       const driverChanged=lastCameraId!==cameraId;
       const forwardX=-Math.sin(pose.yaw),forwardZ=-Math.cos(pose.yaw);
       if(battle){
@@ -372,5 +354,5 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
     const bearing=Math.atan2(Math.sin(angle),Math.cos(angle));
     return {speed:Math.hypot(pose.vx,pose.vz),bearing,target};
   }
-  return {draw,outer};
+  return {draw,heading,outer};
 }

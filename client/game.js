@@ -1,7 +1,7 @@
 import * as T from './three.module.js';
-import {boxes,props,buildings,trees,lamps,TYPES,blocked,spawn,rocketCooldown,tauntNames,trapBeats,trapWindow,trapDuration} from './world.js';
-import {makeSledArena} from './sled.js?v=23';
-import {presentGoal,sledOuter} from './sled-rules.js?v=23';
+import {boxes,props,buildings,trees,lamps,TYPES,blocked,clearVillageMove,spawn,rocketCooldown,tauntNames,trapBeats,trapWindow,trapDuration} from './world.js?v=24';
+import {makeSledArena} from './sled.js?v=24';
+import {presentGoal,sledOuter} from './sled-rules.js?v=24';
 import {makeSantaMaze} from './santa.js?v=20';
 import {santaRushTasks,santaTasks} from './santa-rules.js?v=20';
 const $=id=>document.getElementById(id),scene=new T.Scene();scene.background=new T.Color('#010205');scene.fog=new T.FogExp2('#010205',.023);
@@ -136,7 +136,84 @@ function renderRoomGuide(host){
 }
 $('begin').onclick=async()=>{try{const game=$('gameSelect').value;if(game!=='hide'){initAudio();await post('start-'+game);await sync();return}await post('start',{seeker:$('seekerSelect').value});$('lobby').style.display='none';paused=false;await sync();lock()}catch(e){$('lobbyError').textContent=e.message}};
 function renderLobby(){if(!state||!session)return;const host=state.room.host===session.id;renderRoomGuide(host);$('code').textContent=session.code;$('lobbyInfo').textContent=state.room.phase==='ended'?(state.room.winner==='seeker'?'The seeker found everyone.':'Hiders survived!')+' Choose the next seeker and play again.':state.room.phase==='lobby'?'Share this code and the game link with your friends.':'Round in progress. New arrivals watch until the next round.';$('roster').replaceChildren();for(const p of state.players){const row=document.createElement('div');row.className='person';const name=document.createElement('span');name.textContent=p.name+(p.id===session.id?' (you)':'');const role=document.createElement('small');role.textContent=p.id===state.room.host?'Host':p.caught?'Watching':'Connected';row.append(name,role);$('roster').append(row)}$('begin').style.display=host?'block':'none';$('gameSelection').hidden=!host;$('seekerLabel').style.display=host&&$('gameSelect').value==='hide'?'grid':'none';$('begin').disabled=state.players.length<2||['hiding','seeking','sled','santa'].includes(state.room.phase);if(state.sled?.phase==='ended'||state.santa?.phase==='ended')renderSledResults();const selected=$('seekerSelect').value;const ids=state.players.map(p=>p.id).join(',');if($('seekerSelect').dataset.ids!==ids){$('seekerSelect').replaceChildren();for(const p of state.players){const option=document.createElement('option');option.value=p.id;option.textContent=p.name;$('seekerSelect').append(option)}$('seekerSelect').dataset.ids=ids;if(state.players.some(p=>p.id===selected))$('seekerSelect').value=selected}}
-async function sync(){if(!session||syncBusy)return;syncBusy=true;const revision=morphRevision;try{const inSled=!!state?.sled;const inSanta=!!state?.santa;const requestStart=performance.now();const next=inSanta?await post('santa-sync',{...santaArena?.position(),yaw}):inSled?await post('sled-sync',sledInput()):await post('sync',{x:position.x,z:position.z,yaw,pitch,light:lightOn&&localProp<0});if(next.retry){state=null;lastRound=-1;clearSledHud();return}connected=true;const oneWay=next.sled?Math.min(170,(performance.now()-requestStart)/2):0;const measuredOffset=next.now+oneWay-Date.now();serverOffset=inSled&&next.sled?serverOffset+(measuredOffset-serverOffset)*.17:measuredOffset;const old=state?.room.phase;state=next;if(next.santa){receivedSanta(next);return}if(next.sled){if(inSanta)clearSledHud();receivedSled(next,old);return}if(inSled||inSanta){lastRound=-1;clearSledHud()}const self=me();if(!self)throw new Error('You left this room.');if(lastRound!==state.room.round){lastRound=state.room.round;position.set(self.x,.1,self.z);localProp=self.prop;battery=100;stamina=100;lastJingle=-1;crouch=false;clinging=false;rocketReady=0;lightOn=seeker();if(state.room.round>0){$('lobby').style.display='none';paused=false;toast(seeker()?'YOU ARE THE SEEKER · Wait for the countdown.':'YOU ARE A HIDER · Aim at a prop and press E.')}}else{if(Math.hypot(position.x-self.x,position.z-self.z)>2.2)position.set(self.x,.1,self.z);if(revision===morphRevision&&!morphPending){localProp=self.prop;if(localProp>=0)lightOn=false}}if(state.room.phase==='ended'&&old!=='ended'){setWheel(false,false);release();paused=true;$('lobby').style.display='grid';sound(state.room.winner==='hiders'?660:110,.8)}updateRemotes();syncSoundsAndTraps(next,self);const remoteShot=state.players.find(p=>p.id===state.room.seeker&&p.id!==session.id)?.rocket;if(remoteShot&&remoteShot.time>lastRemoteShot){lastRemoteShot=remoteShot.time;if(next.now-remoteShot.time<1600)animateRocket(remoteShot.start,remoteShot.impact)}if($('lobby').style.display==='grid')renderLobby();$('network').textContent='ROOM '+session.code+' · '+state.players.length+'/10 online';}catch(e){connected=false;$('network').textContent='Connection interrupted · retrying';if(/expired|again|left this room/i.test(e.message)){toast(e.message);leave()}}finally{syncBusy=false}}
+const villageTrail=[];
+function resetVillagePosition(x,z){
+  position.set(x,.1,z);
+  villageTrail.length=0;
+  villageTrail.push({x,z});
+}
+function recordVillageMove(x,z,radius){
+  const anchor=villageTrail.at(-1);
+  const next={x,z};
+  if(session&&anchor&&!clearVillageMove(anchor,next,radius))villageTrail.push({x:position.x,z:position.z});
+  position.x=x;position.z=z;
+}
+function villagePacket(){
+  const end={x:position.x,z:position.z};
+  const last=villageTrail.at(-1);
+  if(!last||last.x!==end.x||last.z!==end.z)villageTrail.push(end);
+  const points=villageTrail.slice(1,25);
+  return {path:(points.length?points:[end]).map(p=>[p.x,p.z]),moveRound:lastRound,
+    x:(points.at(-1)??end).x,z:(points.at(-1)??end).z,yaw,pitch,light:lightOn&&localProp<0,consumed:points.length};
+}
+async function sync(){
+  if(!session||syncBusy)return;
+  syncBusy=true;
+  const syncingSession=session,revision=morphRevision;
+  try{
+    const inSled=!!state?.sled,inSanta=!!state?.santa;
+    const requestStart=performance.now();
+    const movement=inSled||inSanta?null:villagePacket();
+    const next=inSanta?await post('santa-sync',{...santaArena?.position(),yaw})
+      :inSled?await post('sled-sync',sledNetworkInput())
+      :await post('sync',movement);
+    if(session!==syncingSession)return;
+    if(next.retry){state=null;lastRound=-1;clearSledHud();return}
+    connected=true;
+    const oneWay=next.sled?Math.min(170,(performance.now()-requestStart)/2):0;
+    const measuredOffset=next.now+oneWay-Date.now();
+    serverOffset=inSled&&next.sled?serverOffset+(measuredOffset-serverOffset)*.17:measuredOffset;
+    const old=state?.room.phase;
+    state=next;
+    if(next.santa){receivedSanta(next);return}
+    if(next.sled){if(inSanta)clearSledHud();receivedSled(next,old);return}
+    if(inSled||inSanta){lastRound=-1;clearSledHud()}
+    const self=me();
+    if(!self)throw new Error('You left this room.');
+    if(lastRound!==state.room.round){
+      lastRound=state.room.round;
+      resetVillagePosition(self.x,self.z);
+      localProp=self.prop;battery=100;stamina=100;lastJingle=-1;crouch=false;clinging=false;rocketReady=0;lightOn=seeker();
+      if(state.room.round>0){
+        $('lobby').style.display='none';paused=false;
+        toast(seeker()?'YOU ARE THE SEEKER · Wait for the countdown.':'YOU ARE A HIDER · Aim at a prop and press E.');
+      }
+    }else if(movement){
+      if(next.moveAccepted??Math.hypot(movement.x-self.x,movement.z-self.z)<.01){
+        villageTrail.splice(0,movement.consumed);
+      }else if(!frozen()&&revision===morphRevision&&!morphPending&&!activeTrap){
+        resetVillagePosition(self.x,self.z);
+      }
+      if(revision===morphRevision&&!morphPending){localProp=self.prop;if(localProp>=0)lightOn=false}
+    }
+    if(state.room.phase==='ended'&&old!=='ended'){
+      setWheel(false,false);release();paused=true;$('lobby').style.display='grid';sound(state.room.winner==='hiders'?660:110,.8);
+    }
+    updateRemotes();
+    syncSoundsAndTraps(next,self);
+    const remoteShot=state.players.find(p=>p.id===state.room.seeker&&p.id!==session.id)?.rocket;
+    if(remoteShot&&remoteShot.time>lastRemoteShot){
+      lastRemoteShot=remoteShot.time;
+      if(next.now-remoteShot.time<1600)animateRocket(remoteShot.start,remoteShot.impact);
+    }
+    if($('lobby').style.display==='grid')renderLobby();
+    $('network').textContent='ROOM '+session.code+' · '+state.players.length+'/10 online';
+  }catch(error){
+    if(session!==syncingSession)return;
+    connected=false;$('network').textContent='Connection interrupted · retrying';
+    if(/(?:session|room) expired|left this room/i.test(error.message)){toast(error.message);leave()}
+  }finally{syncBusy=false}
+}
 setInterval(sync,150);
 // A random server-generated player ID picks a consistent picture for every viewer.
 const avatarLoader=new T.TextureLoader();
@@ -258,8 +335,7 @@ function toggleCling(){
     const [dx,dz]=wall;
     for(let step=.025;step<distance;step+=.025){
       if(blocked(position.x+dx*.025,position.z+dz*.025))break;
-      position.x+=dx*.025;
-      position.z+=dz*.025;
+      recordVillageMove(position.x+dx*.025,position.z+dz*.025,.32);
     }
     clinging=true;
     lightOn=false;
@@ -529,7 +605,7 @@ function syncSoundsAndTraps(next,self){
     if(trap.yours&&!trap.result&&!self.caught)ownTrap=trap;
   }
   for(const [id,model] of trapMeshes)if(!armed.has(id)){scene.remove(model);trapMeshes.delete(id)}
-  if(ownTrap&&activeTrap?.id!==ownTrap.id)position.set(self.x,.1,self.z);
+  if(ownTrap&&activeTrap?.id!==ownTrap.id)resetVillagePosition(self.x,self.z);
   setActiveTrap(ownTrap);
 }
 async function sendTrapResult(){
@@ -832,6 +908,11 @@ function sledInput(){
     az:brake?1:throttle?keys.shift?-2:-1:0
   };
 }
+function sledNetworkInput(){
+  const match=state.sled;
+  const arena=match.type==='present'?presentArena:sledArena;
+  return {...sledInput(),heading:arena?.heading(match,session.id)};
+}
 function clearSledHud(){
   for(const id of hideHud)$(id).classList.remove('hidden');
   $('sledHud').hidden=$('sledTouch').hidden=$('sledNav').hidden=$('santaHud').hidden=$('santaUseTask').hidden=$('santaDecoy').hidden=true;
@@ -968,7 +1049,7 @@ document.querySelectorAll('[data-sled-key]').forEach(button=>{
   for(const event of ['pointerup','pointercancel','lostpointercapture'])button.addEventListener(event,()=>keys[key]=false);
 });
 function frame(now){requestAnimationFrame(frame);const dt=Math.min((now-last)/1000,.05);last=now;if(!active()||$('menu').style.display!=='none')return;if(state?.santa){drawSanta(dt);return}if(state?.sled){drawSled(dt);return}const playing=active()&&!paused&&!frozen()&&!wheelOpen&&!activeTrap;moving=false;let sprint=false;
-if(playing){applyMouseLook(dt);if(keys.q||keys.arrowleft)yaw+=dt*1.6;if(keys.r||keys.arrowright)yaw-=dt*1.6;const x=(keys.d?1:0)-(keys.a?1:0),z=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);moving=!!(x||z)&&!clinging;sprint=moving&&keys.shift&&stamina>3&&localProp<0;if(sprint)crouch=false;if(moving&&!clinging){const n=Math.hypot(x,z),speed=(sprint?7:crouch?2.2:localProp>=0?3.4:4.5)*dt,dx=(x*Math.cos(yaw)+z*Math.sin(yaw))/n*speed,dz=(-x*Math.sin(yaw)+z*Math.cos(yaw))/n*speed,r=localProp>=0?props[localProp].r:.32;if(!blocked(position.x+dx,position.z,r))position.x+=dx;if(!blocked(position.x,position.z+dz,r))position.z+=dz;if(localProp<0&&now-lastStep>(sprint?280:470)){lastStep=now;sound(75+Math.random()*30,.07,crouch?.006:.02)}}stamina=T.MathUtils.clamp(stamina+(sprint?-24:16)*dt,0,100);if(lightOn&&localProp<0&&!frozen()&&!caught()){battery=Math.max(0,battery-dt*.32);if(!battery)lightOn=false}if(!lightOn)battery=Math.min(100,battery+dt*.1)}
+if(playing){applyMouseLook(dt);if(keys.q||keys.arrowleft)yaw+=dt*1.6;if(keys.r||keys.arrowright)yaw-=dt*1.6;const x=(keys.d?1:0)-(keys.a?1:0),z=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);moving=!!(x||z)&&!clinging;sprint=moving&&keys.shift&&stamina>3&&localProp<0;if(sprint)crouch=false;if(moving&&!clinging){const n=Math.hypot(x,z),speed=(sprint?7:crouch?2.2:localProp>=0?3.4:4.5)*dt,dx=(x*Math.cos(yaw)+z*Math.sin(yaw))/n*speed,dz=(-x*Math.sin(yaw)+z*Math.cos(yaw))/n*speed,r=localProp>=0?props[localProp].r:.32;if(!blocked(position.x+dx,position.z,r))recordVillageMove(position.x+dx,position.z,r);if(!blocked(position.x,position.z+dz,r))recordVillageMove(position.x,position.z+dz,r);if(localProp<0&&now-lastStep>(sprint?280:470)){lastStep=now;sound(75+Math.random()*30,.07,crouch?.006:.02)}}stamina=T.MathUtils.clamp(stamina+(sprint?-24:16)*dt,0,100);if(lightOn&&localProp<0&&!frozen()&&!caught()){battery=Math.max(0,battery-dt*.32);if(!battery)lightOn=false}if(!lightOn)battery=Math.min(100,battery+dt*.1)}
 const eye=localProp>=0?Math.max(.4,props[localProp].h*.88):clinging?1.38:crouch?1.05:1.72;camera.position.set(position.x,position.y+eye+(moving?Math.sin(now*(sprint?.015:.01))*.025:0),position.z);camera.rotation.set(pitch,yaw,clinging?.065:0);
 if(caught()||seeker()||localProp>=0)clinging=false;
 launcher.visible=seeker()&&state?.room.phase==='seeking';

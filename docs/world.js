@@ -37,6 +37,13 @@ for(let i=0;i<20;i++){const x=-15+(i%5)*7.5,z=i<10?-96:96;box(x,.8,z,3,1.6,1,'#3
 const buckets=new Map();for(const b of boxes){if(!b.solid)continue;for(let x=Math.floor((b.x-b.w/2)/5);x<=Math.floor((b.x+b.w/2)/5);x++)for(let z=Math.floor((b.z-b.d/2)/5);z<=Math.floor((b.z+b.d/2)/5);z++){const k=x+','+z;if(!buckets.has(k))buckets.set(k,[]);buckets.get(k).push(b)}}
 export function blocked(x,z,r=.32){if(Math.abs(x)>LIMIT-r||Math.abs(z)>LIMIT-r)return true;const found=new Set();for(let gx=Math.floor((x-r)/5);gx<=Math.floor((x+r)/5);gx++)for(let gz=Math.floor((z-r)/5);gz<=Math.floor((z+r)/5);gz++)for(const b of buckets.get(gx+','+gz)||[])found.add(b);for(const b of found)if(Math.abs(x-b.x)<b.w/2+r&&Math.abs(z-b.z)<b.d/2+r)return true;return false}
 export function clearLine(a,b){const d=Math.hypot(a.x-b.x,a.z-b.z),steps=Math.ceil(d*4);for(let i=1;i<steps;i++)if(blocked(a.x+(b.x-a.x)*i/steps,a.z+(b.z-a.z)*i/steps,.02))return false;return true}
+export function clearVillageMove(a,b,radius){
+  const steps=Math.max(1,Math.ceil(Math.hypot(b.x-a.x,b.z-a.z)/.13));
+  for(let i=1;i<=steps;i++){
+    if(blocked(a.x+(b.x-a.x)*i/steps,a.z+(b.z-a.z)*i/steps,radius))return false;
+  }
+  return true;
+}
 export function spawn(i,seeker=false){return seeker?{x:0,z:12}:{x:-9+(i%6)*3.6,z:12+Math.floor(i/6)*3};}
 
 // Game coordinates for the launcher. The first surface or player stops the shot.

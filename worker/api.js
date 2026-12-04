@@ -1,4 +1,4 @@
-import {blocked,clearLine,props,spawn,rocketPath,rocketCooldown,rocketRadius,tauntNames,trapBeats,trapWindow,trapDuration} from '../client/world.js';
+import {blocked,clearLine,clearVillageMove,props,spawn,rocketPath,rocketCooldown,rocketRadius,tauntNames,trapBeats,trapWindow,trapDuration} from '../client/world.js';
 import {newSledMatch,advanceSled,steerSled,removeSledRacer,deliverSledGift,newPresentMatch,advancePresentMatch} from '../client/sled-rules.js';
 import {newSantaMatch,advanceSanta,updateSantaPlayer,completeSantaTask,interactSantaWorkshop} from '../client/santa-rules.js';
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
@@ -97,11 +97,11 @@ async function roomRequest(request,env){try{
      }
     }else if(game.type==='present'){
      advancePresentMatch(game,now,ids);
-     if(action==='sled-sync')steerSled(game,p.id,body.ax,body.az,now);
+     if(action==='sled-sync')steerSled(game,p.id,body.ax,body.az,now,body.heading);
     }else{
      for(const racer of game.racers)if(!ids.has(racer.id))removeSledRacer(game,racer.id);
      advanceSled(game,now);
-     if(action==='sled-sync')steerSled(game,p.id,body.ax,body.az,now);
+     if(action==='sled-sync')steerSled(game,p.id,body.ax,body.az,now,body.heading);
      if(action==='sled-deliver'){
       error=deliverSledGift(game,p.id);
       response={delivered:true};
@@ -201,21 +201,38 @@ async function roomRequest(request,env){try{
   await sql('UPDATE players SET caught=1,prop=-1,light=0 WHERE id=?',target.id).run();return json({hit:true,name:target.name});
  }
  if(action!=='sync')fail('Unknown action',404);
- let x=Number(body.x),z=Number(body.z);const maxStep=Math.min(2,Math.max(.15,(now-p.seen)/1000))*8+1;
- if(!Number.isFinite(x)||!Number.isFinite(z)||Math.hypot(x-p.x,z-p.z)>maxStep||blocked(x,z,p.prop>=0?props[p.prop]?.r||.32:.32)||!clearLine(p,{x,z})||(p.id===room.seeker&&phase==='hiding')){x=p.x;z=p.z}
- if(challenge){x=p.x;z=p.z}
+ const maxStep=Math.min(3,Math.max(.15,(now-p.seen)/1000))*8+1;
+ const radius=p.prop>=0?props[p.prop]?.r||.32:.32;
+ const waypoints=body.path??[[Number(body.x),Number(body.z)]];
+ let accepted=Array.isArray(waypoints)&&waypoints.length>0&&waypoints.length<=24&&
+  (body.moveRound===undefined||body.moveRound===room.round)&&!challenge&&!(p.id===room.seeker&&phase==='hiding');
+ let previous=p,travel=0;
+ const route=[p];
+ if(accepted)for(const point of waypoints){
+  if(!Array.isArray(point)||point.length!==2||!point.every(Number.isFinite)){accepted=false;break}
+  const next={x:point[0],z:point[1]};
+  travel+=Math.hypot(next.x-previous.x,next.z-previous.z);
+  if(travel>maxStep||!clearVillageMove(previous,next,radius)){accepted=false;break}
+  route.push(next);previous=next;
+ }
+ if(!accepted)route.splice(1);
+ let {x,z}=route.at(-1);
  if(phase==='seeking'&&!challenge&&!p.caught&&p.id!==room.seeker){
-  const vx=x-p.x,vz=z-p.z;
-  for(const trap of roomTraps){
+  const trapRoute=route.length>1?route:[p,p];
+  movement: for(let leg=1;leg<trapRoute.length;leg++){
+   const a=trapRoute[leg-1],b=trapRoute[leg],vx=b.x-a.x,vz=b.z-a.z;
+   for(const trap of roomTraps){
    if(trap.victim)continue;
-   const step=Math.max(0,Math.min(1,((trap.x-p.x)*vx+(trap.z-p.z)*vz)/(vx*vx+vz*vz||1)));
-   if(Math.hypot(p.x+vx*step-trap.x,p.z+vz*step-trap.z)>.68)continue;
+   const step=Math.max(0,Math.min(1,((trap.x-a.x)*vx+(trap.z-a.z)*vz)/(vx*vx+vz*vz||1)));
+   if(Math.hypot(a.x+vx*step-trap.x,a.z+vz*step-trap.z)>.68)continue;
    const triggered=now+400;
    const result=await sql('UPDATE traps SET victim=?,triggered=? WHERE id=? AND victim IS NULL',p.id,triggered,trap.id).run();
    if(!(result.meta?.changes??result.changes))continue;
-   x=p.x+vx*step;z=p.z+vz*step;
+   x=a.x+vx*step;z=a.z+vz*step;
    trap.victim=p.id;trap.triggered=triggered;
-   break;
+   accepted=false;
+   break movement;
+   }
   }
  }
  const yaw=Number.isFinite(body.yaw)?body.yaw:0,pitch=Number.isFinite(body.pitch)?Math.max(-1.3,Math.min(1.3,body.pitch)):0;
@@ -225,6 +242,6 @@ async function roomRequest(request,env){try{
   const hiders=roster.filter(q=>q.id!==room.seeker),seekerAlive=roster.some(q=>q.id===room.seeker);
   if(!seekerAlive||phase==='ended'||(hiders.length>0&&hiders.every(q=>q.caught))){const winner=!seekerAlive||phase==='ended'?'hiders':'seeker';await sql("UPDATE rooms SET phase='ended',winner=? WHERE code=? AND phase='playing'",winner,p.room).run();room.phase='ended';room.winner=winner;phase='ended'}
  }
- return json({now,room:{code:room.code,host:room.host,seeker:room.seeker,phase,round:room.round,starts:room.starts,winner:room.winner},players:roster.map(publicPlayer),
+ return json({now,moveAccepted:accepted,room:{code:room.code,host:room.host,seeker:room.seeker,phase,round:room.round,starts:room.starts,winner:room.winner},players:roster.map(publicPlayer),
   traps:phase==='seeking'?roomTraps.map(t=>({id:t.id,x:t.x,z:t.z,triggered:t.triggered,result:t.result,resolved:t.resolved,yours:t.victim===p.id})):[]});
  }catch(e){return json({error:e.status?e.message:'Server error. Please try again.'},e.status||500)}}
