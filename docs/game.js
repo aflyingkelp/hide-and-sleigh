@@ -1,7 +1,7 @@
 import * as T from './three.module.js';
 import {boxes,props,buildings,trees,lamps,TYPES,blocked,clearVillageMove,spawn,rocketCooldown,tauntNames,trapBeats,trapWindow,trapDuration} from './world.js?v=24';
-import {makeSledArena} from './sled.js?v=24';
-import {presentGoal,sledOuter} from './sled-rules.js?v=24';
+import {makeSledArena} from './sled.js?v=25';
+import {presentGoal,sledOuter} from './sled-rules.js?v=25';
 import {makeSantaMaze} from './santa.js?v=20';
 import {santaRushTasks,santaTasks} from './santa-rules.js?v=20';
 const $=id=>document.getElementById(id),scene=new T.Scene();scene.background=new T.Color('#010205');scene.fog=new T.FogExp2('#010205',.023);
@@ -998,22 +998,22 @@ function drawSled(dt){
   $('sledTimer').textContent=game.phase==='rush'?seconds.toFixed(1):game.phase==='lap'?Math.ceil(seconds):game.phase==='blast'?'BOOM':'ROUND OVER';
   const alive=game.racers.filter(r=>r.alive).length;
   const receivers=game.receivers.filter(r=>!r.claim).length;
+  sledArena??=makeSledArena(character);
+  const view=sledArena.draw(renderer,game,session.id,serverNow,dt,sledInput());
   const instruction=game.phase==='lap'?'Follow the ring · the marked inner edge opens when the center freezes'
     :game.phase==='blast'?alive+' left after the blast.'
     :game.phase==='ended'?(game.winner===session.id?'You won!':'See the final scores in the room.')
     :!self?.alive?'Spectating · '+alive+' sleds left'
-    :self.gift?receivers+' green receivers left · F or click to deliver'
+    :self.gift?(view?.canDeliver?'F or click to deliver':receivers+' open receivers · Drive into a green circle')
     :'Gift delivered · Get clear of every gift';
   $('sledStatus').textContent='Heat '+game.heat+' · '+(performance.now()<sledNoticeUntil?sledNotice:instruction);
-  sledArena??=makeSledArena(character);
-  const view=sledArena.draw(renderer,game,session.id,serverNow,dt,sledInput());
   const speed=view?Math.round(view.speed*3.6):0;
   $('sledSpeed').textContent=speed+' km/h';
   $('sledNav').hidden=!view?.target||!self?.alive;
   if(view?.target){
     const turn=view.bearing;
     $('sledArrow').style.transform='rotate('+(turn*180/Math.PI)+'deg)';
-    $('sledDirection').textContent=Math.abs(turn)<.3?'Receiver ahead':Math.abs(turn)>2.55?'Receiver behind':turn<0?'Receiver left':'Receiver right';
+    $('sledDirection').textContent=view.canDeliver?'In delivery range':Math.abs(turn)<.3?'Receiver ahead':Math.abs(turn)>2.55?'Receiver behind':turn<0?'Receiver left':'Receiver right';
   }
 }
 function drawPresent(game,dt){

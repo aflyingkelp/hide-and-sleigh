@@ -6,6 +6,8 @@ export const sledIntro=4200;
 export const sledRush=10000;
 export const sledBlast=1600;
 export const sledRadius=2;
+export const sledDeliveryRadius=3.25;
+const sledDeliveryGrace=450;
 export const sledStep=32;
 export const presentGoal=20;
 export const presentOuter=16;
@@ -28,7 +30,7 @@ function sledHeat(match,now){
   racers.forEach((r,i)=>{
     const angle=offset+2*Math.PI*i/racers.length;
     Object.assign(r,{x:sledLane*Math.cos(angle),z:sledLane*Math.sin(angle),yaw:-angle-Math.PI,driveSpeed:0,
-      vx:0,vz:0,gift:true,ax:0,az:0,inputAt:now});
+      vx:0,vz:0,gift:true,ax:0,az:0,inputAt:now,lastReceiver:null});
   });
   match.receivers=Array.from({length:racers.length-1},(_,i)=>{
     const angle=offset+i*Math.PI*2/(racers.length-1);
@@ -120,7 +122,13 @@ export function advanceSled(match,now){
       }
     }
     if(match.phase==='rush'&&at>=match.deadline){finishSledHeat(match,at);continue}
-    for(const r of match.racers)if(r.alive)driveSledFromInput(r,at,match.phase==='lap',sledOuter);
+    for(const r of match.racers)if(r.alive){
+      driveSledFromInput(r,at,match.phase==='lap',sledOuter);
+      if(match.phase==='rush'&&r.gift){
+        const receiver=findSledReceiver(match.receivers,r,sledDeliveryRadius);
+        if(receiver)r.lastReceiver={x:receiver.x,z:receiver.z,at};
+      }
+    }
   }
   return match;
 }
@@ -138,6 +146,19 @@ function endPresentMatch(match,racers){
   const leaders=racers.filter(r=>r.score===score);
   match.winner=leaders.length===1?leaders[0].id:null;
   match.phase='ended';
+}
+function presentHullDistance(x,z,yaw,gift){
+  const dx=gift.x-x,dz=gift.z-z;
+  const forwardX=-Math.sin(yaw),forwardZ=-Math.cos(yaw);
+  const length=Math.max(-.62,Math.min(1.05,dx*forwardX+dz*forwardZ));
+  return Math.hypot(dx-forwardX*length,dz-forwardZ*length);
+}
+function loosePresentDistance(before,racer,gift){
+  const middleYaw=before.yaw+sledAngleDelta(before.yaw,racer.yaw)*.5;
+  return Math.min(
+    presentHullDistance(before.x,before.z,before.yaw,gift),
+    presentHullDistance((before.x+racer.x)*.5,(before.z+racer.z)*.5,middleYaw,gift),
+    presentHullDistance(racer.x,racer.z,racer.yaw,gift));
 }
 export function advancePresentMatch(match,now,ids){
   if(match.phase==='ended')return;
@@ -159,17 +180,25 @@ export function advancePresentMatch(match,now,ids){
       holder.score=(Math.round(holder.score*1000)+sledStep)/1000;
       if(holder.score>=presentGoal){holder.score=presentGoal;endPresentMatch(match,racers);return}
     }
-    for(const r of racers)driveSledFromInput(r,at,false,match.outer??sledOuter,r===holder);
-    if(holder)Object.assign(gift,{x:holder.x,z:holder.z});
-    if(at<gift.guardUntil)continue;
     let next=null,best=Infinity;
     for(const r of racers){
-      if(r===holder)continue;
-      const dx=gift.x-r.x,dz=gift.z-r.z;
-      const distance=Math.hypot(dx,dz);
-      if(distance>(holder?2.1:1.85)||distance>=best)continue;
-      if(holder&&r.vx*dx+r.vz*dz<=.5*distance)continue;
-      next=r;best=distance;
+      const before=holder?null:{x:r.x,z:r.z,yaw:r.yaw};
+      driveSledFromInput(r,at,false,match.outer??sledOuter,r===holder);
+      if(before){
+        const distance=loosePresentDistance(before,r,gift);
+        if(distance<=.97&&distance<best){next=r;best=distance}
+      }
+    }
+    if(holder){
+      Object.assign(gift,{x:holder.x,z:holder.z});
+      if(at<gift.guardUntil)continue;
+      for(const r of racers){
+        if(r===holder)continue;
+        const dx=gift.x-r.x,dz=gift.z-r.z;
+        const distance=Math.hypot(dx,dz);
+        if(distance>2.1||distance>=best||r.vx*dx+r.vz*dz<=.5*distance)continue;
+        next=r;best=distance;
+      }
     }
     if(next)Object.assign(gift,{holder:next.id,x:next.x,z:next.z,guardUntil:at+(holder?1800:1000)});
   }
@@ -178,12 +207,25 @@ export function deliverSledGift(match,id){
   if(match.phase!=='rush')return 'The ice has to freeze first.';
   const racer=match.racers.find(p=>p.id===id&&p.alive);
   if(!racer?.gift)return 'You have no gift to deliver.';
-  const receiver=match.receivers.filter(q=>!q.claim&&Math.hypot(q.x-racer.x,q.z-racer.z)<2.15)
-    .sort((a,b)=>Math.hypot(a.x-racer.x,a.z-racer.z)-Math.hypot(b.x-racer.x,b.z-racer.z))[0];
-  if(!receiver)return 'Get closer to an open green receiver.';
+  const receiver=sledDeliveryTarget(match,racer);
+  if(!receiver)return 'Drive into an open green delivery circle.';
   receiver.claim=id;
   racer.gift=false;
   return null;
+}
+export function findSledReceiver(receivers,pose,maximum=Infinity){
+  let nearest=null,best=maximum;
+  for(const receiver of receivers){
+    if(receiver.claim)continue;
+    const distance=Math.hypot(receiver.x-pose.x,receiver.z-pose.z);
+    if(distance<=best){nearest=receiver;best=distance}
+  }
+  return nearest;
+}
+export function sledDeliveryTarget(match,pose,recent=pose.lastReceiver){
+  const nearby=findSledReceiver(match.receivers,pose,sledDeliveryRadius);
+  if(nearby||!recent||match.tick-recent.at>sledDeliveryGrace)return nearby;
+  return match.receivers.find(r=>!r.claim&&r.x===recent.x&&r.z===recent.z)??null;
 }
 export function steerSled(match,id,x,z,now,heading){
   const racer=match.racers.find(r=>r.id===id&&r.alive);

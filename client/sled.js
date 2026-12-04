@@ -1,5 +1,5 @@
 import * as T from './three.module.js';
-import {sledOuter,sledInner,sledEdgeInset,sledOpenEdge,sledRadius,sledBlast,driveSled,clampSledToRink,alignSledPosition,sledAngleDelta} from './sled-rules.js?v=24';
+import {sledOuter,sledInner,sledEdgeInset,sledOpenEdge,sledRadius,sledBlast,sledDeliveryRadius,findSledReceiver,sledDeliveryTarget,driveSled,clampSledToRink,alignSledPosition,sledAngleDelta} from './sled-rules.js?v=25';
 
 export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
   const scene=new T.Scene();
@@ -177,6 +177,7 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
   const cabinGift=gift(cockpit,0,-.93,-1.34);
   const battleGift=battle?gift(scene,0,0,0):null;
   const giftMarker=battle?mesh(new T.ConeGeometry(.35,.57,4),new T.MeshBasicMaterial({color:0xffd879}),scene):null;
+  const giftSpot=battle?disc(new T.RingGeometry(.36,.52,28),new T.MeshBasicMaterial({color:0xffd879}),scene,.028):null;
   if(giftMarker)giftMarker.rotation.z=Math.PI;
   function rider(id,local){
     const root=new T.Group();scene.add(root);
@@ -205,7 +206,7 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
     receiverModels=match.receivers.map((r,index)=>{
       const root=new T.Group();
       root.position.set(r.x,0,r.z);scene.add(root);
-      disc(new T.RingGeometry(.78,1.36,22),new T.MeshBasicMaterial({color:0x65ec9e}),root,.037);
+      const ring=disc(new T.RingGeometry(sledDeliveryRadius-.12,sledDeliveryRadius,48),new T.MeshBasicMaterial({color:0x65ec9e}),root,.037);
       const receiver=makeAvatar('receiver-'+index);
       receiver.rotation.y=Math.PI;
       receiver.scale.setScalar(.85);root.add(receiver);
@@ -215,7 +216,7 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
       const arrow=mesh(new T.ConeGeometry(.46,.64,4),green,marker,0,2.58,0);
       arrow.rotation.z=Math.PI;
       mesh(new T.BoxGeometry(.27,.75,.27),green,marker,0,3.13,0);
-      return {root,marker,parcel,ring:root.children[0]};
+      return {root,marker,parcel,ring};
     });
   }
   let localPose=null,localKey='',lastCameraId='',chaseYaw=0;
@@ -276,6 +277,8 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
     const local=match.racers.find(r=>r.id===self);
     const observer=local?.alive?local:match.racers.find(r=>r.alive&&r.id===match.present?.holder)||match.racers.find(r=>r.alive);
     const pose=observer?.id===self?driveLocal(match,observer,input,serverNow,dt):observer&&remotePose(observer,match);
+    const delivering=match.phase==='rush'&&observer?.id===self&&observer.gift;
+    const activeReceiver=delivering?sledDeliveryTarget(match,pose,observer.lastReceiver):null;
     const renderKey=heatKey(match)+':'+match.receivers.map(r=>r.x+','+r.z).join(';');
     if(renderKey!==key){key=renderKey;rebuild(match)}
     center.visible=freezeLines.visible=match.phase!=='lap';
@@ -287,7 +290,7 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
       model.marker.visible=!claim&&!inBlast;
       model.marker.position.y=.14*Math.sin(serverNow*.008+index);
       model.parcel.visible=!!claim&&!inBlast;
-      model.ring.material.color.setHex(claim?0xff646b:0x65ec9e);
+      model.ring.material.color.setHex(claim?0xff646b:activeReceiver===match.receivers[index]?0xc9ffd2:0x65ec9e);
     }
     for(const r of match.racers){
       const entry=sleds.get(r.id)||rider(r.id,r.id===self);
@@ -343,16 +346,16 @@ export function makeSledArena(makeAvatar,battle=false,outer=sledOuter){
       }
       giftMarker.position.set(battleGift.position.x,2.7+bob,battleGift.position.z);
       battleGift.visible=giftMarker.visible=!inBlast;
+      giftSpot.position.x=match.present.x;giftSpot.position.z=match.present.z;
+      giftSpot.visible=!carrier&&!inBlast;
       if(!inBlast&&match.present.holder!==self)battleTarget=battleGift.position;
     }
     renderer.render(scene,camera);
     if(!pose)return null;
-    const target=battleTarget||(match.phase==='rush'&&observer.gift&&match.receivers
-      .filter(receiver=>!receiver.claim)
-      .sort((a,b)=>Math.hypot(pose.x-a.x,pose.z-a.z)-Math.hypot(pose.x-b.x,pose.z-b.z))[0]);
+    const target=battleTarget||(delivering&&(activeReceiver||findSledReceiver(match.receivers,pose)));
     const angle=target?Math.atan2(target.x-pose.x,-(target.z-pose.z))+pose.yaw:0;
     const bearing=Math.atan2(Math.sin(angle),Math.cos(angle));
-    return {speed:Math.hypot(pose.vx,pose.vz),bearing,target};
+    return {speed:Math.hypot(pose.vx,pose.vz),bearing,target,canDeliver:!!activeReceiver};
   }
   return {draw,heading,outer};
 }
