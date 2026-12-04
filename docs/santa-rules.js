@@ -1,6 +1,7 @@
 export const santaSize=13;
 export const santaCellSize=3.8;
 export const santaLimit=180000;
+export const santaRushTasks=new Set([2,11,18]);
 const santaCells=Array.from({length:santaSize},()=>Array(santaSize).fill(1));
 const santaMoves=[[0,-1],[1,0],[0,1],[-1,0]];
 let santaSeed=477;
@@ -18,6 +19,7 @@ while(santaStack.length){
 for(const [x,z] of [[2,1],[4,3],[6,5],[8,7],[10,9],[3,6],[9,4],[11,8],[5,10],[7,2],[2,9]])santaCells[z][x]=0;
 export const santaMaze=santaCells;
 const santaCenter=(x,z)=>({x:(x+.5)*santaCellSize,z:(z+.5)*santaCellSize});
+export const santaBreaker=santaCenter(2,1);
 const santaBenches=[
   [3,1],[7,1],[11,1],[1,3],[5,3],[9,3],[3,5],[7,5],[11,5],[1,7],
   [5,7],[9,7],[3,9],[7,9],[11,9],[1,11],[3,11],[5,11],[9,11],[11,11]
@@ -60,15 +62,16 @@ export function newSantaMatch(ids,now){
   const [forwardX,forwardZ]=santaMoves.find(([dx,dz])=>santaMaze[1+dz][1+dx]===0);
   const spawnYaw=Math.atan2(-forwardX,-forwardZ);
   return {type:'santa',phase:'running',start:now,tick:now,deadline:now+santaLimit,winner:null,santa:santaCenter(11,5),
+    workshop:{power:'on',signal:null},
     racers:ids.map((id,i)=>({id,x:spawn.x+(i%3-1)*.58,z:spawn.z+(Math.floor(i/3)-1)*.55,yaw:spawnYaw,alive:true,seen:now,score:0,tasks:[]}))};
 }
-function santaRoute(match){
-  const players=match.racers.filter(p=>p.alive);
+function santaRoute(match,signal){
+  const targets=signal?[signal]:match.racers.filter(p=>p.alive);
   const origin=[Math.floor(match.santa.x/santaCellSize),Math.floor(match.santa.z/santaCellSize)];
   const todo=[origin],seen=new Set([origin.join()]),next=new Map();
   for(let i=0;i<todo.length;i++){
     const [x,z]=todo[i],key=[x,z].join();
-    const target=players.find(p=>Math.floor(p.x/santaCellSize)===x&&Math.floor(p.z/santaCellSize)===z);
+    const target=targets.find(p=>Math.floor(p.x/santaCellSize)===x&&Math.floor(p.z/santaCellSize)===z);
     if(target){
       const step=next.get(key);
       if(!step)return target;
@@ -83,6 +86,48 @@ function santaRoute(match){
   }
   return null;
 }
+function santaMakeNoise(match,kind,x,z,now){
+  now=Math.max(now,match.tick);
+  match.workshop.signal={kind,x,z,at:now,expires:now+(kind==='rush'?22000:14000),investigated:false};
+  match.santaTarget=null;
+}
+export function interactSantaWorkshop(match,id,body,now){
+  const p=match.racers.find(r=>r.id===id);
+  if(!match.workshop||match.phase!=='running'||now>=match.deadline||!p?.alive)return {error:'The workshop is unavailable.'};
+  if(body.kind==='rush'){
+    const task=santaTasks[body.task];
+    if(!Number.isInteger(body.task)||!santaRushTasks.has(body.task)||p.tasks.includes(body.task))return {error:'This rush order is unavailable.'};
+    if(Math.hypot(p.x-task.x,p.z-task.z)>1.85)return {error:'Get closer to the rush order.'};
+    p.rushStarted??=[];
+    if(!p.rushStarted.includes(task.id)){
+      p.rushStarted.push(task.id);
+      santaMakeNoise(match,'rush',task.x,task.z,now);
+    }
+    return {};
+  }
+  if(body.kind==='breaker'){
+    if(match.workshop.power!=='off')return {error:'The power is already on.'};
+    if(Math.hypot(p.x-santaBreaker.x,p.z-santaBreaker.z)>1.85)return {error:'Get closer to the breaker.'};
+    match.workshop.power='restored';
+    p.score+=2;
+    return {earned:2};
+  }
+  if(body.kind==='decoy'){
+    if(p.decoyUsed)return {error:'You already used your decoy.'};
+    const yaw=Number.isFinite(body.yaw)?body.yaw:p.yaw;
+    let x=p.x,z=p.z;
+    for(let distance=.3;distance<=5;distance+=.3){
+      const candidateX=p.x-Math.sin(yaw)*distance,candidateZ=p.z-Math.cos(yaw)*distance;
+      if(santaBlocked(candidateX,candidateZ,.36))break;
+      x=candidateX;z=candidateZ;
+    }
+    if(Math.hypot(x-p.x,z-p.z)<.85)return {error:'Aim down a clear hallway to use the decoy.'};
+    p.decoyUsed=true;
+    santaMakeNoise(match,'decoy',x,z,now);
+    return {};
+  }
+  return {error:'Unknown workshop action.'};
+}
 function catchSantaRacers(match){
   for(const p of match.racers){
     if(!p.alive)continue;
@@ -94,14 +139,21 @@ function catchSantaRacers(match){
 export function advanceSanta(match,now,ids){
   if(match.phase==='ended')return;
   now=Math.max(now,match.tick);
+  if(match.workshop?.power==='on'&&now>=match.start+santaLimit/2)match.workshop.power='off';
   for(const p of match.racers)if(!ids.has(p.id))p.alive=false;
   catchSantaRacers(match);
   const end=Math.min(now,match.deadline);
   let cursor=Math.max(match.tick,match.start+4500,end-1000);
   while(cursor<end&&match.racers.some(p=>p.alive)){
     const santa=match.santa;
+    const signal=match.workshop?.signal;
+    if(signal&&!signal.investigated&&
+      (cursor>=signal.expires||Math.hypot(santa.x-signal.x,santa.z-signal.z)<.55)){
+      signal.investigated=true;
+      match.santaTarget=null;
+    }
     if(!match.santaTarget){
-      const next=santaRoute(match);
+      const next=santaRoute(match,signal&&!signal.investigated?signal:null);
       if(!next)break;
       match.santaTarget={x:next.x,z:next.z};
     }
@@ -124,7 +176,7 @@ export function advanceSanta(match,now,ids){
     catchSantaRacers(match);
   }
   match.tick=now;
-  if(now>=match.deadline||!match.racers.some(p=>p.alive)||match.racers.some(p=>p.score===santaTasks.length)){
+  if(now>=match.deadline||!match.racers.some(p=>p.alive)||match.racers.some(p=>p.tasks.length===santaTasks.length)){
     match.phase='ended';
     const score=Math.max(0,...match.racers.map(p=>p.score));
     match.winners=match.racers.filter(p=>p.score===score).map(p=>p.id);
@@ -149,10 +201,12 @@ export function completeSantaTask(match,id,taskId,response,now){
   if(!task||Math.hypot(p.x-task.x,p.z-task.z)>1.85)return 'Get closer to the task station.';
   p.tasks??=[];
   if(p.tasks.includes(taskId))return 'Already completed.';
+  const rush=match.workshop&&santaRushTasks.has(taskId);
+  if(rush&&!p.rushStarted?.includes(taskId))return 'Open the rush order at its station first.';
   if(!Array.isArray(response)||response.length!==task.answer.length||!response.every(Number.isInteger))return 'Try again.';
   const answers=task.kind==='toggle'?[...response].sort((a,b)=>a-b):response;
   if(!task.answer.every((value,index)=>value===answers[index]))return 'Try again.';
   p.tasks.push(taskId);
-  p.score=p.tasks.length;
+  p.score+=rush?3:1;
   return null;
 }

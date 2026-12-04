@@ -5,6 +5,7 @@ export const sledRush=10000;
 export const sledBlast=1600;
 export const sledRadius=2;
 export const sledStep=32;
+export const presentGoal=20;
 const sledLane=18.5;
 
 export function newSledMatch(ids,now){
@@ -109,6 +110,70 @@ export function advanceSled(match,now){
     }
   }
   return match;
+}
+export function newPresentMatch(ids,now){
+  const racers=ids.map((id,i)=>{
+    const angle=(i+.31)*2*Math.PI/ids.length;
+    return {id,alive:true,score:0,x:12*Math.sin(angle),z:12*Math.cos(angle),yaw:angle,
+      vx:0,vz:0,turnRate:0,ax:0,az:0,inputAt:now};
+  });
+  return {type:'present',phase:'ready',heat:now,start:now,tick:now,go:now+3000,deadline:now+93000,
+    winner:null,racers,receivers:[],blasts:[],present:{x:0,z:0,holder:null,guardUntil:0}};
+}
+function endPresentMatch(match,racers){
+  const score=Math.max(0,...racers.map(r=>r.score));
+  const leaders=racers.filter(r=>r.score===score);
+  match.winner=leaders.length===1?leaders[0].id:null;
+  match.phase='ended';
+}
+export function advancePresentMatch(match,now,ids){
+  if(match.phase==='ended')return;
+  const gift=match.present;
+  for(const r of match.racers)if(r.alive&&!ids.has(r.id)){
+    r.alive=false;
+    if(gift.holder===r.id)Object.assign(gift,{x:r.x,z:r.z,holder:null,guardUntil:0});
+  }
+  const racers=match.racers.filter(r=>r.alive);
+  if(racers.length<=1){endPresentMatch(match,racers);return}
+  if(now-match.tick>1000)match.tick=now-1000;
+  while(match.tick+sledStep<=now){
+    const at=match.tick+=sledStep;
+    if(at<match.go)continue;
+    if(at>=match.deadline){endPresentMatch(match,racers);return}
+    match.phase='running';
+    let holder=racers.find(r=>r.id===gift.holder);
+    if(holder){
+      holder.score=(Math.round(holder.score*1000)+sledStep)/1000;
+      if(holder.score>=presentGoal){holder.score=presentGoal;endPresentMatch(match,racers);return}
+    }
+    for(const r of racers){
+      const steer=at-r.inputAt<380;
+      // A carrier is slightly slower, so a good pursuit can close the gap.
+      const throttle=steer?-r.az:0;
+      driveSled(r,steer?r.ax:0,r===holder&&throttle>1?1:throttle,sledStep/1000);
+    }
+    if(holder)Object.assign(gift,{x:holder.x,z:holder.z});
+    if(at<gift.guardUntil)continue;
+    let next=null,best=Infinity;
+    for(const r of racers){
+      if(r===holder)continue;
+      const dx=gift.x-r.x,dz=gift.z-r.z;
+      const distance=Math.hypot(dx,dz);
+      if(distance>1.85||distance>=best)continue;
+      if(holder){
+        const front=-Math.sin(r.yaw)*dx-Math.cos(r.yaw)*dz;
+        if(front<distance*.33||Math.hypot(r.vx,r.vz)<3)continue;
+      }
+      next=r;best=distance;
+    }
+    if(next){
+      if(holder){
+        holder.vx-=Math.sin(next.yaw)*4;
+        holder.vz-=Math.cos(next.yaw)*4;
+      }
+      Object.assign(gift,{holder:next.id,x:next.x,z:next.z,guardUntil:at+1450});
+    }
+  }
 }
 export function deliverSledGift(match,id){
   if(match.phase!=='rush')return 'The ice has to freeze first.';

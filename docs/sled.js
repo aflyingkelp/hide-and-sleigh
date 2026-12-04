@@ -1,10 +1,11 @@
 import * as T from './three.module.js';
-import {sledOuter,sledInner,sledRadius,sledBlast,driveSled} from './sled-rules.js?v=16';
+import {sledOuter,sledInner,sledRadius,sledBlast,driveSled} from './sled-rules.js?v=20';
 
-export function makeSledArena(makeAvatar){
+export function makeSledArena(makeAvatar,battle=false){
   const scene=new T.Scene();
-  scene.background=new T.Color('#30485e');
-  scene.fog=new T.FogExp2('#30485e',.012);
+  const skyColor=battle?'#4b3e63':'#30485e';
+  scene.background=new T.Color(skyColor);
+  scene.fog=new T.FogExp2(skyColor,.012);
   scene.add(new T.HemisphereLight(0xd4f4ff,0x577399,1.65));
   const sky=new T.DirectionalLight(0xd1eaff,1.8);
   sky.position.set(-18,24,16);scene.add(sky);
@@ -62,8 +63,8 @@ export function makeSledArena(makeAvatar){
   }
   disc(new T.CircleGeometry(155,64),solid('#98b1c6'),scene,-1.05);
   disc(new T.CircleGeometry(sledOuter+2,80),solid('#173247'),scene,-.88);
-  iceDisc(new T.RingGeometry(sledInner,sledOuter,80),'#75a6ba');
-  const center=iceDisc(new T.CircleGeometry(sledInner+.02,80),'#668fa6');
+  iceDisc(new T.RingGeometry(sledInner,sledOuter,80),battle?'#928dbd':'#75a6ba');
+  const center=iceDisc(new T.CircleGeometry(sledInner+.02,80),battle?'#7d81a4':'#668fa6');
   const freezeLines=new T.Group();scene.add(freezeLines);
   for(let i=0;i<15;i++){
     const a=i*2.399, r=2+(i%5)*1.49;
@@ -72,6 +73,11 @@ export function makeSledArena(makeAvatar){
   }
   disc(new T.RingGeometry(sledInner-.02,sledInner+.13,80),solid('#c6e6fb'),scene,.023);
   disc(new T.RingGeometry(18.45,18.55,80),solid('#a4d1e4'),scene,.017);
+  if(battle){
+    disc(new T.RingGeometry(2.3,2.48,48),solid('#f4c883'),scene,.025);
+    box(.17,.025,4.16,'#f4c883',scene,0,.018,0);
+    box(4.16,.025,.17,'#f4c883',scene,0,.018,0);
+  }
   const boxRows=new Map();
   function sceneryBox(color,x,y,z,w,h,d,yaw=0){
     if(!boxRows.has(color))boxRows.set(color,[]);
@@ -81,7 +87,7 @@ export function makeSledArena(makeAvatar){
   for(let i=0;i<blocks;i++){
     const a=i*Math.PI*2/blocks;
     const x=Math.sin(a)*sledOuter,z=Math.cos(a)*sledOuter;
-    sceneryBox(i%2?'#294d69':'#416883',x,.72,z,2.25,1.48,.62,a);
+    sceneryBox(battle?(i%2?'#753757':'#9c5369'):(i%2?'#294d69':'#416883'),x,.72,z,2.25,1.48,.62,a);
     sceneryBox('#d0e7ef',x,1.52,z,2.25,.16,.7,a);
     if(i%5===0){
       sceneryBox('#f86c72',x,1.69,z,.38,.29,.35,a);
@@ -161,6 +167,9 @@ export function makeSledArena(makeAvatar){
   box(1.05,.19,.98,'#a14251',cockpit,0,-1.04,-1.02);
   for(const x of [-.48,.48])box(.1,.15,.9,'#b7d2e0',cockpit,x,-.91,-.99);
   const cabinGift=gift(cockpit,0,-.93,-1.34);
+  const battleGift=battle?gift(scene,0,0,0):null;
+  const giftMarker=battle?mesh(new T.ConeGeometry(.35,.57,4),new T.MeshBasicMaterial({color:0xffd879}),scene):null;
+  if(giftMarker)giftMarker.rotation.z=Math.PI;
   function rider(id,local){
     const root=new T.Group();scene.add(root);
     box(1.16,.21,2.48,local?'#b44c58':'#294c65',root,0,.26,-.16);
@@ -201,7 +210,7 @@ export function makeSledArena(makeAvatar){
       return {root,marker,parcel,ring:root.children[0]};
     });
   }
-  let predicted=null,receivedTick=-1,driveKey='',lastCameraId='';
+  let predicted=null,receivedTick=-1,driveKey='',lastCameraId='',chaseYaw=0;
   const correction={x:0,z:0,yaw:0,vx:0,vz:0};
   const inputHistory=[];
   function resetCorrection(){
@@ -209,7 +218,7 @@ export function makeSledArena(makeAvatar){
     inputHistory.length=0;
   }
   function reconcile(match,racer,input,serverNow,dt){
-    const driving=match.phase==='lap'||match.phase==='rush';
+    const driving=match.phase==='lap'||match.phase==='rush'||match.phase==='running';
     const key=match.heat+':'+(driving?'drive':match.phase)+':'+racer.id;
     if(key!==driveKey){
       driveKey=key;predicted={...racer};receivedTick=-1;resetCorrection();
@@ -219,7 +228,8 @@ export function makeSledArena(makeAvatar){
     const lastInput=inputHistory.at(-1);
     if(!lastInput||lastInput.ax!==input.ax||lastInput.az!==input.az)inputHistory.push({...input,time:serverNow});
     while(inputHistory.length>1&&inputHistory[1].time<serverNow-850)inputHistory.shift();
-    driveSled(predicted,input.ax,-input.az,dt,hollow);
+    const throttle=sample=>battle&&match.present.holder===racer.id?Math.min(1,-sample.az):-sample.az;
+    driveSled(predicted,input.ax,throttle(input),dt,hollow);
     if(receivedTick!==match.tick){
       receivedTick=match.tick;
       const replay={...racer};
@@ -229,11 +239,11 @@ export function makeSledArena(makeAvatar){
       for(const sample of inputHistory){
         if(sample.time<=begin){applied=sample;continue}
         if(sample.time>serverNow)break;
-        driveSled(replay,applied.ax,-applied.az,(sample.time-cursor)/1000,hollow);
+        driveSled(replay,applied.ax,throttle(applied),(sample.time-cursor)/1000,hollow);
         cursor=sample.time;
         applied=sample;
       }
-      driveSled(replay,applied.ax,-applied.az,Math.max(0,(serverNow-cursor)/1000),hollow);
+      driveSled(replay,applied.ax,throttle(applied),Math.max(0,(serverNow-cursor)/1000),hollow);
       const yawError=replay.yaw-predicted.yaw;
       correction.yaw=Math.atan2(Math.sin(yawError),Math.cos(yawError));
       for(const axis of ['x','z','vx','vz'])correction[axis]=replay[axis]-predicted[axis];
@@ -250,7 +260,7 @@ export function makeSledArena(makeAvatar){
     const aspect=innerWidth/innerHeight;
     if(camera.aspect!==aspect){camera.aspect=aspect;camera.updateProjectionMatrix()}
     const local=match.racers.find(r=>r.id===self);
-    const observer=local?.alive?local:match.racers.find(r=>r.alive);
+    const observer=local?.alive?local:match.racers.find(r=>r.alive&&r.id===match.present?.holder)||match.racers.find(r=>r.alive);
     const pose=observer?.id===self?reconcile(match,observer,input,serverNow,dt):observer;
     const renderKey=match.heat+':'+match.receivers.map(r=>r.x+','+r.z).join(';');
     if(renderKey!==key){key=renderKey;rebuild(match)}
@@ -268,14 +278,14 @@ export function makeSledArena(makeAvatar){
       const entry=sleds.get(r.id)||rider(r.id,r.id===self);
       const alpha=1-Math.exp(-dt*13);
       if(!entry.heat||entry.heat!==match.heat){entry.root.position.set(r.x,0,r.z);entry.root.rotation.y=r.yaw;entry.heat=match.heat}
-      const drift=match.phase==='lap'||match.phase==='rush'?Math.min(.12,Math.max(0,(serverNow-match.tick)/1000)):0;
+      const drift=['lap','rush','running'].includes(match.phase)?Math.min(.12,Math.max(0,(serverNow-match.tick)/1000)):0;
       entry.root.position.x+=(r.x+r.vx*drift-entry.root.position.x)*alpha;
       entry.root.position.z+=(r.z+r.vz*drift-entry.root.position.z)*alpha;
       const turn=r.yaw-entry.root.rotation.y;
       entry.root.rotation.y+=Math.atan2(Math.sin(turn),Math.cos(turn))*alpha;
-      entry.root.visible=r.alive&&r.id!==observer?.id;
-      entry.parcel.visible=r.gift&&!inBlast;
-      entry.avatar.visible=r.id!==observer?.id;
+      entry.root.visible=r.alive&&(battle||r.id!==observer?.id);
+      entry.parcel.visible=!battle&&r.gift&&!inBlast;
+      entry.avatar.visible=battle||r.id!==observer?.id;
       if(pose&&r.id===observer.id){
         entry.root.position.set(pose.x,0,pose.z);
         entry.root.rotation.y=pose.yaw;
@@ -295,22 +305,47 @@ export function makeSledArena(makeAvatar){
       model.visible=match.phase==='blast';
     }
     if(pose){
-      const driverChanged=lastCameraId!==observer.id;
+      const cameraId=match.heat+':'+observer.id;
+      const driverChanged=lastCameraId!==cameraId;
       const blend=driverChanged?1:1-Math.exp(-dt*24);
       const forwardX=-Math.sin(pose.yaw),forwardZ=-Math.cos(pose.yaw);
-      camera.position.lerp(translation.set(pose.x+forwardX*.17,1.55,pose.z+forwardZ*.17),blend);
-      const turn=pose.yaw-camera.rotation.y;
-      camera.rotation.y+=Math.atan2(Math.sin(turn),Math.cos(turn))*(driverChanged?1:1-Math.exp(-dt*13));
-      camera.rotation.x=-.1;
-      lastCameraId=observer.id;
+      if(battle){
+        if(driverChanged)chaseYaw=pose.yaw;
+        const turn=pose.yaw-chaseYaw;
+        chaseYaw+=Math.atan2(Math.sin(turn),Math.cos(turn))*(1-Math.exp(-dt*7));
+        const x=pose.x+Math.sin(chaseYaw)*6.4,z=pose.z+Math.cos(chaseYaw)*6.4;
+        const inset=Math.min(1,(sledOuter-.6)/Math.max(1,Math.hypot(x,z)));
+        camera.position.lerp(translation.set(x*inset,4.6,z*inset),driverChanged?1:1-Math.exp(-dt*12));
+        camera.lookAt(pose.x+forwardX*2.1,.72,pose.z+forwardZ*2.1);
+      }else{
+        camera.position.lerp(translation.set(pose.x+forwardX*.17,1.55,pose.z+forwardZ*.17),blend);
+        const turn=pose.yaw-camera.rotation.y;
+        camera.rotation.y+=Math.atan2(Math.sin(turn),Math.cos(turn))*(driverChanged?1:1-Math.exp(-dt*13));
+        camera.rotation.x=-.1;
+      }
+      lastCameraId=cameraId;
     }
-    cockpit.visible=!!observer&&!inBlast;
+    cockpit.visible=!battle&&!!observer&&!inBlast;
     cabinGift.visible=!!observer?.gift;
+    let battleTarget=null;
+    if(battle){
+      const carrier=sleds.get(match.present.holder)?.root;
+      const bob=Math.sin(serverNow*.006)*.13;
+      battleGift.position.set(match.present.x,.21+bob,match.present.z);
+      battleGift.rotation.y=serverNow*.002;
+      if(carrier){
+        battleGift.position.set(carrier.position.x-Math.sin(carrier.rotation.y)*1.0,.49,carrier.position.z-Math.cos(carrier.rotation.y)*1.0);
+        battleGift.rotation.y=carrier.rotation.y;
+      }
+      giftMarker.position.set(battleGift.position.x,2.7+bob,battleGift.position.z);
+      battleGift.visible=giftMarker.visible=!inBlast;
+      if(!inBlast&&match.present.holder!==self)battleTarget=battleGift.position;
+    }
     renderer.render(scene,camera);
     if(!pose)return null;
-    const target=match.phase==='rush'&&observer.gift&&match.receivers
+    const target=battleTarget||(match.phase==='rush'&&observer.gift&&match.receivers
       .filter(receiver=>!receiver.claim)
-      .sort((a,b)=>Math.hypot(pose.x-a.x,pose.z-a.z)-Math.hypot(pose.x-b.x,pose.z-b.z))[0];
+      .sort((a,b)=>Math.hypot(pose.x-a.x,pose.z-a.z)-Math.hypot(pose.x-b.x,pose.z-b.z))[0]);
     const angle=target?Math.atan2(target.x-pose.x,-(target.z-pose.z))+pose.yaw:0;
     const bearing=Math.atan2(Math.sin(angle),Math.cos(angle));
     return {speed:Math.hypot(pose.vx,pose.vz),bearing,target};

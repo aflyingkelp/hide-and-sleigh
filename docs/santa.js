@@ -1,12 +1,15 @@
 import * as T from './three.module.js';
-import {santaMaze,santaCellSize,santaTasks,santaBlocked} from './santa-rules.js?v=19';
+import {santaMaze,santaCellSize,santaTasks,santaBlocked,santaRushTasks,santaBreaker} from './santa-rules.js?v=20';
 
 export function makeSantaMaze(makeAvatar){
   const scene=new T.Scene();
   scene.background=new T.Color('#15101b');scene.fog=new T.FogExp2('#15101b',.051);
   const camera=new T.PerspectiveCamera(72,innerWidth/innerHeight,.045,76);
   camera.rotation.order='YXZ';scene.add(camera);
-  scene.add(new T.HemisphereLight(0xe1bcaa,0x604b69,.78));
+  const ambience=new T.HemisphereLight(0xe1bcaa,0x604b69,.78);
+  scene.add(ambience);
+  const fixtures=new T.MeshBasicMaterial({color:'#be936e'});
+  const warmLight=new T.Color('#be936e'),deadLight=new T.Color('#160e19');
   const unit=new T.BoxGeometry(1,1,1);
   const mats=new Map();
   function mat(color){
@@ -28,7 +31,7 @@ export function makeSantaMaze(makeAvatar){
       trim.push([px,.13,pz,santaCellSize+.035,.24,santaCellSize+.035]);
       trim.push([px,2.85,pz,santaCellSize+.035,.13,santaCellSize+.035]);
     }else if((x*3+z*7)%5===0){
-      block(1.5,.045,.29,'#96736d',px,3.24,pz).material=new T.MeshBasicMaterial({color:'#be936e'});
+      block(1.5,.045,.29,'#96736d',px,3.24,pz).material=fixtures;
       block(1.12,.028,1.22,'#784b50',px,.013,pz);
     }
   }
@@ -48,6 +51,14 @@ export function makeSantaMaze(makeAvatar){
   santa.scale.set(1.5,2.8,1);scene.add(santa);
   const readyLight=new T.MeshBasicMaterial({color:0x83edff});
   const doneLight=new T.MeshBasicMaterial({color:0x57936d});
+  const rushLight=new T.MeshBasicMaterial({color:0xffbd53});
+  const breakerLight=new T.MeshBasicMaterial({color:0xff5656});
+  const breaker=block(.78,.94,.53,'#485266',santaBreaker.x,.47,santaBreaker.z);
+  const breakerLamp=block(.19,.12,.15,'#a4f0d9',santaBreaker.x,.98,santaBreaker.z);
+  const toy=new T.Group();scene.add(toy);
+  block(.46,.23,.3,'#bb6045',0,.19,0,toy);
+  block(.12,.11,.09,'#f7c76c',0,.325,0,toy);
+  for(const x of [-.19,.19])for(const z of [-.13,.13])block(.13,.12,.1,'#28313e',x,.08,z,toy);
   const palette={order:'#937458',toggle:'#66725e',wire:'#705e83',dial:'#6c768e',memory:'#915f65'};
   const stations=santaTasks.map(task=>{
     block(.9,.20,.68,palette[task.kind],task.x,.73,task.z);
@@ -108,8 +119,25 @@ export function makeSantaMaze(makeAvatar){
     camera.rotation.set(observer?.id!==id&&observer?0:look.pitch,observer?.id!==id&&observer?observer.yaw:look.yaw,0);
     if(camera.aspect!==innerWidth/innerHeight){camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()}
     light.visible=flash;
-    for(const [i,station] of stations.entries())station.material=self?.tasks?.includes(i)?doneLight:readyLight;
     const easing=1-Math.exp(-dt*13);
+    const dark=game.workshop?.power==='off';
+    ambience.intensity+=((dark ? .045 : .78)-ambience.intensity)*easing;
+    fixtures.color.lerp(dark?deadLight:warmLight,easing);
+    santa.material.color.setScalar(dark ? .28 : 1);
+    if(dark&&flash){
+      const dx=santa.position.x-view.x,dz=santa.position.z-view.z;
+      const distance=Math.hypot(dx,dz);
+      const facing=(-Math.sin(camera.rotation.y)*dx-Math.cos(camera.rotation.y)*dz)/Math.max(.01,distance);
+      santa.material.color.setScalar(.28+.72*T.MathUtils.smoothstep(facing,.78,.97)*Math.max(0,1-distance/18));
+    }
+    breaker.visible=breakerLamp.visible=!!game.workshop;
+    breakerLamp.material=dark?breakerLight:doneLight;
+    const signal=game.workshop?.signal;
+    toy.visible=signal?.kind==='decoy'&&game.tick<signal.expires;
+    if(toy.visible){toy.position.set(signal.x,0,signal.z);toy.rotation.y=(game.tick-signal.at)*.002}
+    for(const [i,station] of stations.entries()){
+      station.material=self?.tasks?.includes(i)?doneLight:game.workshop&&santaRushTasks.has(i)?rushLight:readyLight;
+    }
     if(santaSamples.length)moveSantaSprite(dt,game.phase==='running');
     for(const p of game.racers){
       if(p.id===id)continue;
@@ -127,7 +155,8 @@ export function makeSantaMaze(makeAvatar){
       const distance=Math.hypot(view.x-item.x,view.z-item.z);
       if(distance<best&&!self.tasks?.includes(item.id)){best=distance;task=item}
     }
-    return {distance:Math.hypot(view.x-santa.position.x,view.z-santa.position.z),task};
+    const byBreaker=dark&&Math.hypot(view.x-santaBreaker.x,view.z-santaBreaker.z)<1.72;
+    return {distance:Math.hypot(view.x-santa.position.x,view.z-santa.position.z),task,byBreaker,view};
   }
   return {receive,draw,position:()=>position};
 }

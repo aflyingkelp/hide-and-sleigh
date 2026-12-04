@@ -1,7 +1,9 @@
 import * as T from './three.module.js';
 import {boxes,props,buildings,trees,lamps,TYPES,blocked,spawn,rocketCooldown,tauntNames,trapBeats,trapWindow,trapDuration} from './world.js';
-import {makeSledArena} from './sled.js?v=16';
-import {makeSantaMaze} from './santa.js?v=19';
+import {makeSledArena} from './sled.js?v=20';
+import {presentGoal} from './sled-rules.js?v=20';
+import {makeSantaMaze} from './santa.js?v=20';
+import {santaRushTasks,santaTasks} from './santa-rules.js?v=20';
 const $=id=>document.getElementById(id),scene=new T.Scene();scene.background=new T.Color('#010205');scene.fog=new T.FogExp2('#010205',.023);
 const renderer=new T.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));renderer.setSize(innerWidth,innerHeight);renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFSoftShadowMap;renderer.outputColorSpace=T.SRGBColorSpace;document.body.prepend(renderer.domElement);
 const camera=new T.PerspectiveCamera(76,innerWidth/innerHeight,.055,135);camera.rotation.order='YXZ';scene.add(camera);scene.add(new T.HemisphereLight(0x7196c8,0x2b3449,.105));const moon=new T.DirectionalLight(0x8ba9d9,.13);moon.position.set(-30,70,20);scene.add(moon);
@@ -299,7 +301,7 @@ function applyMouseLook(dt){
   yaw-=dx*.0023;
   pitch=T.MathUtils.clamp(pitch-dy*.0023,-1.25,1.25);
 }
-addEventListener('keydown',e=>{if(openSantaTask){if(e.key==='Escape'){e.preventDefault();closeSantaTask()}return}if(['INPUT','SELECT'].includes(document.activeElement?.tagName))return;const k=e.key.toLowerCase();keys[k]=true;if(['w','a','s','d',' ','arrowup','arrowdown','arrowleft','arrowright'].includes(k))e.preventDefault();if(e.repeat)return;if(state?.sled||state?.santa){if(k==='escape')sledLobbyToggle();if(k==='e'&&state.santa)openTask();if(k==='f'){if(state.sled)deliverGift();else santaFlash=!santaFlash}return}if(activeTrap){if(k===' ')tapTrap();return}if(wheelOpen){if(k==='escape'||k==='t')setWheel(false);else if(/^[1-8]$/.test(k))sendTaunt(Number(k)-1);return}if(k==='t'){setWheel(true);return}if(k==='b'){placeTrap();return}if(k==='e')copy();if(k==='x')copy(true);if(k==='f'&&localProp<0&&!caught())lightOn=!lightOn;if(k==='c')crouch=!crouch;if(k==='m')mapOpen=!mapOpen;if(k===' ')fireRocket();if(k==='g')toggleCling();if(k==='shift'&&clinging)clinging=false;if(k==='escape'&&active()&&!paused)$('roomButton').click()});addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);addEventListener('blur',()=>{keys={};resetLook()});
+addEventListener('keydown',e=>{if(openSantaTask){if(e.key==='Escape'){e.preventDefault();closeSantaTask()}return}if(['INPUT','SELECT'].includes(document.activeElement?.tagName))return;const k=e.key.toLowerCase();keys[k]=true;if(['w','a','s','d',' ','arrowup','arrowdown','arrowleft','arrowright'].includes(k))e.preventDefault();if(e.repeat)return;if(state?.sled||state?.santa){if(k==='escape')sledLobbyToggle();if(state.santa){if(k==='e')openTask();if(k==='f')santaFlash=!santaFlash;if(k==='g'&&!state.santa.racers.find(p=>p.id===session.id)?.decoyUsed)workshopAction('decoy')}else if(k==='f')deliverGift();return}if(activeTrap){if(k===' ')tapTrap();return}if(wheelOpen){if(k==='escape'||k==='t')setWheel(false);else if(/^[1-8]$/.test(k))sendTaunt(Number(k)-1);return}if(k==='t'){setWheel(true);return}if(k==='b'){placeTrap();return}if(k==='e')copy();if(k==='x')copy(true);if(k==='f'&&localProp<0&&!caught())lightOn=!lightOn;if(k==='c')crouch=!crouch;if(k==='m')mapOpen=!mapOpen;if(k===' ')fireRocket();if(k==='g')toggleCling();if(k==='shift'&&clinging)clinging=false;if(k==='escape'&&active()&&!paused)$('roomButton').click()});addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);addEventListener('blur',()=>{keys={};resetLook()});
 document.querySelectorAll('[data-key]').forEach(b=>{b.onpointerdown=e=>{keys[b.dataset.key]=true;b.setPointerCapture(e.pointerId)};b.onpointerup=b.onpointercancel=()=>keys[b.dataset.key]=false});
 const JINGLE_RANGE=50;
 let jingleSignal=null;
@@ -549,13 +551,14 @@ function updateTrapChallenge(){
   $('trapProgress').textContent=activeTrap.submitted?'Checking…':elapsed<0?'Get ready…':activeTrap.taps.length+' / '+trapBeats.length+' beats';
   if(!activeTrap.submitted&&elapsed>trapBeats[activeTrap.taps.length]+trapWindow)sendTrapResult();
 }
-let sledArena=null,santaArena=null,santaPhaseKey=null,santaFlash=true,santaPulse=0;
+let sledArena=null,presentArena=null,santaArena=null,santaPhaseKey=null,santaFlash=true,santaPulse=0;
 let sledNotice='',sledNoticeUntil=0,deliveryBusy=false;
 let sledPhase=null;
 let sledLobbyOpen=false;
 const hideHud=['hud','crosshair','target','jingleMeter','equipment','bottom','mobile','map','blackout'];
-let nearbySantaTask=null,openSantaTask=null,santaTaskSerial=0,santaAmbience=null;
+let nearbySantaTask=null,nearbyBreaker=false,openSantaTask=null,santaTaskSerial=0,santaAmbience=null;
 let santaScoreNotice='',santaScoreUntil=0;
+let workshopBusy=false,lastSantaSignal='',nextDecoyStep=0,lastWorkshopPower=null,lastPresentHolder=null;
 function setSantaAmbience(distance,enabled){
   if(!audio)return;
   if(!santaAmbience&&enabled&&audio.state==='running'){
@@ -591,18 +594,47 @@ function closeSantaTask(){
 function santaTaskVisible(){
   return state?.santa?.phase==='running'&&!sledLobbyOpen&&state.santa.racers.find(p=>p.id===session?.id)?.alive;
 }
+function santaNote(message){
+  santaScoreNotice=message;
+  santaScoreUntil=performance.now()+2600;
+}
+async function workshopAction(kind){
+  if(!santaTaskVisible()||openSantaTask||workshopBusy)return;
+  const round=santaPhaseKey;
+  workshopBusy=true;
+  initAudio();
+  try{
+    const response=await post('santa-interact',{kind,yaw});
+    if(round!==santaPhaseKey)return;
+    if(kind==='breaker'){santaNote('+'+response.earned+' · Power restored');sound(525,.3,.06)}
+    else santaNote('Decoy sent down the hallway');
+    sync();
+  }catch(error){
+    if(round===santaPhaseKey)santaNote(error.message);
+  }finally{workshopBusy=false}
+}
 function openTask(){
   const task=nearbySantaTask;
-  if(!task||openSantaTask||!santaTaskVisible())return;
+  if(openSantaTask||!santaTaskVisible())return;
+  if(nearbyBreaker){workshopAction('breaker');return}
+  if(!task)return;
   initAudio();
   release();
+  const rush=!!state.santa.workshop&&santaRushTasks.has(task.id);
   const attempt={task,answer:[],selected:new Set(),busy:false};
+  attempt.ready=rush?post('santa-interact',{kind:'rush',task:task.id}).then(()=>null,error=>error.message):Promise.resolve(null);
   openSantaTask=attempt;
   const serial=++santaTaskSerial;
+  $('santaTaskKind').textContent=rush?'RUSH ORDER · 3 POINTS · RINGS A BELL':'WORKSHOP TASK · 1 POINT';
   $('santaTaskTitle').textContent=task.title;
   $('santaTaskPrompt').textContent=task.prompt;
   $('santaTaskFeedback').textContent='';
   $('santaTaskOverlay').classList.remove('hidden');
+  if(rush)attempt.ready.then(error=>{
+    if(openSantaTask!==attempt)return;
+    if(error)$('santaTaskFeedback').textContent=error;
+    else sync();
+  });
   const actions=$('santaTaskActions');
   actions.replaceChildren();
   const submit=$('santaTaskSubmit');
@@ -662,10 +694,14 @@ $('santaTaskSubmit').onclick=async()=>{
   attempt.busy=true;
   $('santaTaskSubmit').disabled=true;
   try{
-    await post('santa-task',{task:attempt.task.id,answer:attempt.answer});
+    const openingError=await attempt.ready;
+    if(openSantaTask!==attempt)return;
+    if(openingError)throw new Error(openingError);
+    const round=santaPhaseKey;
+    const result=await post('santa-task',{task:attempt.task.id,answer:attempt.answer});
+    if(round!==santaPhaseKey)return;
     if(openSantaTask===attempt)closeSantaTask();
-    santaScoreNotice='+1 · '+attempt.task.title;
-    santaScoreUntil=performance.now()+2200;
+    santaNote('+'+(result.earned??1)+' · '+attempt.task.title);
     sound(720,.18,.05);
     sync();
   }catch(error){
@@ -675,6 +711,7 @@ $('santaTaskSubmit').onclick=async()=>{
 $('santaTaskReset').onclick=()=>{closeSantaTask();openTask()};
 $('santaTaskClose').onclick=closeSantaTask;
 $('santaUseTask').onclick=openTask;
+$('santaDecoy').onclick=()=>workshopAction('decoy');
 async function deliverGift(){
   if(state?.sled?.phase!=='rush'||sledLobbyOpen||deliveryBusy)return;
   const self=state.sled.racers.find(p=>p.id===session.id);
@@ -700,6 +737,10 @@ function receivedSanta(next){
     paused=false;
     yaw=game.racers.find(p=>p.id===session.id)?.yaw??Math.PI;
     pitch=0;santaFlash=true;
+    lastSantaSignal='';
+    lastWorkshopPower=null;
+    nextDecoyStep=0;
+    santaScoreUntil=0;
     $('paused').style.display='none';
     $('lobby').style.display='none';
     for(const id of hideHud)$(id).classList.add('hidden');
@@ -707,6 +748,12 @@ function receivedSanta(next){
   }
   santaArena??=makeSantaMaze(character);
   santaArena.receive(game,session.id);
+  const power=game.workshop?.power;
+  if(power!==lastWorkshopPower){
+    if(lastWorkshopPower&&power==='off')sound(74,.48,.15);
+    if(lastWorkshopPower==='off'&&power==='restored')sound(392,.37,.085);
+    lastWorkshopPower=power;
+  }
   if(game.phase==='ended'&&!sledLobbyOpen){release();sledLobbyOpen=true;$('lobby').style.display='grid'}
   if(sledLobbyOpen)renderLobby();
 }
@@ -724,20 +771,45 @@ function drawSanta(dt){
   const view=santaArena.draw(renderer,game,session.id,dt,{yaw,pitch},moving?keys:{},santaFlash);
   const heard=view.distance;
   nearbySantaTask=view.task;
+  nearbyBreaker=view.byBreaker;
   const remaining=Math.ceil(Math.max(0,game.deadline-Date.now()-serverOffset)/1000);
   $('santaHud').hidden=false;
   $('sledTouch').hidden=!moving;
   $('sledDeliver').hidden=true;
   $('santaTimer').textContent=game.phase==='ended'?'ROUND OVER':remaining+'s';
-  const score=(self?.score||0)+' / 20 tasks';
+  const score=(self?.score||0)+' pts · '+(self?.tasks.length||0)+' / '+santaTasks.length+' tasks';
   $('santaStatus').textContent=!alive?score+' · Spectating':performance.now()<santaScoreUntil?santaScoreNotice:score+' · Watch for Santa';
-  $('santaUseTask').hidden=!moving||!nearbySantaTask;
-  if(nearbySantaTask)$('santaUseTask').textContent='E · '+nearbySantaTask.title;
+  const workshop=game.workshop;
+  $('santaEvent').textContent=workshop?.power==='off'?'BLACKOUT · Red breaker near the entrance'
+    :workshop?.power==='restored'?'Power restored':workshop?'Gold stations · Rush Orders pay 3 pts':'';
+  $('santaUseTask').hidden=!moving||(!nearbySantaTask&&!nearbyBreaker);
+  if(nearbyBreaker)$('santaUseTask').textContent='E · Reset breaker (+2 pts)';
+  else if(nearbySantaTask)$('santaUseTask').textContent='E · '+nearbySantaTask.title+(workshop&&santaRushTasks.has(nearbySantaTask.id)?' (+3 pts)':'');
+  $('santaDecoy').hidden=!moving||!workshop||!!self?.decoyUsed;
+  if(playing&&workshop?.signal)playWorkshopSignal(workshop.signal,view.view);
   setSantaAmbience(heard,playing);
   santaPulse-=dt;
   if(moving&&heard<10&&santaPulse<=0){
     santaPulse=.35+heard*.1;
     sound(66,.14,.1*(1-heard/11));
+  }
+}
+function playWorkshopSignal(signal,listener){
+  const now=Date.now()+serverOffset;
+  const key=signal.kind+':'+signal.at;
+  const isNew=key!==lastSantaSignal;
+  if(isNew){lastSantaSignal=key;nextDecoyStep=0}
+  const dx=signal.x-listener.x,dz=signal.z-listener.z;
+  const volume=Math.max(0,1-Math.hypot(dx,dz)/22);
+  if(volume<=0)return;
+  const pan=Math.sin(Math.atan2(dx,-dz)+(listener.yaw??yaw));
+  if(signal.kind==='rush'&&isNew&&now-signal.at<1900){
+    sound(680,.48,.17*volume,pan);
+    sound(932,.32,.1*volume,pan);
+  }
+  if(signal.kind==='decoy'&&now<signal.expires&&now>=nextDecoyStep){
+    sound(105,.11,.13*volume,pan);
+    nextDecoyStep=now+360;
   }
 }
 function sledInput(){
@@ -751,8 +823,10 @@ function sledInput(){
 }
 function clearSledHud(){
   for(const id of hideHud)$(id).classList.remove('hidden');
-  $('sledHud').hidden=$('sledTouch').hidden=$('sledNav').hidden=$('santaHud').hidden=$('santaUseTask').hidden=true;
+  $('sledHud').hidden=$('sledTouch').hidden=$('sledNav').hidden=$('santaHud').hidden=$('santaUseTask').hidden=$('santaDecoy').hidden=true;
   closeSantaTask();
+  nearbySantaTask=null;
+  nearbyBreaker=false;
   setSantaAmbience(0,false);
   santaPhaseKey=null;
   $('roomButton').textContent='Room / Pause';
@@ -770,7 +844,10 @@ function sledLobbyToggle(){
 function renderSledResults(){
   const match=state.sled||state.santa;
   const winner=state.players.find(p=>p.id===match.winner);
-  $('lobbyInfo').textContent=state.santa?(winner?winner.name+' completed the most tasks.':'Tied for most tasks.'):(winner?winner.name+' won Sled Scramble.':'Everybody blew up. No winner.');
+  const battle=match.type==='present';
+  if(state.santa)$('lobbyInfo').textContent=winner?winner.name+' earned the most workshop points.':'Tied for most workshop points.';
+  else if(battle)$('lobbyInfo').textContent=winner?winner.name+' won Present Battle.':'Present Battle ended in a tie.';
+  else $('lobbyInfo').textContent=winner?winner.name+' won Sled Scramble.':'Everybody blew up. No winner.';
   $('roster').replaceChildren();
   for(const racer of [...match.racers].sort((a,b)=>b.score-a.score)){
     const row=document.createElement('div');
@@ -778,14 +855,14 @@ function renderSledResults(){
     const name=document.createElement('span');
     name.textContent=state.players.find(p=>p.id===racer.id)?.name||'Disconnected racer';
     const points=document.createElement('small');
-    points.textContent=racer.score+(state.santa?' / 20':' / 10');
+    points.textContent=state.santa?racer.score+' pts · '+racer.tasks.length+' tasks':battle?racer.score.toFixed(1)+'s held':racer.score+' / 10';
     row.append(name,points);
     $('roster').append(row);
   }
 }
 function receivedSled(next){
-  const phase=next.sled.phase;
-  const entering=sledPhase===null||(sledPhase==='ended'&&phase==='lap');
+  const game=next.sled,phase=game.phase,battle=game.type==='present';
+  const entering=sledPhase===null||(sledPhase==='ended'&&phase!=='ended');
   if(entering){
     release();
     setWheel(false,false);
@@ -793,8 +870,17 @@ function receivedSled(next){
     $('paused').style.display='none';
     $('lobby').style.display='none';
     sledLobbyOpen=false;
+    lastPresentHolder=null;
+    $('sledTitle').textContent=battle?'PRESENT BATTLE':'SLED SCRAMBLE';
+    $('sledGiveHint').hidden=battle;
+    $('sledNav').dataset.battle=String(battle);
     for(const id of hideHud)$(id).classList.add('hidden');
     $('roomButton').textContent='Room';
+  }
+  if(battle&&game.present.holder!==lastPresentHolder){
+    if(game.present.holder===session.id)sound(760,.26,.1);
+    else if(lastPresentHolder===session.id)sound(140,.3,.12);
+    lastPresentHolder=game.present.holder;
   }
   if(phase!==sledPhase){
     if(phase==='rush')sound(610,.3,.1);
@@ -810,6 +896,7 @@ function receivedSled(next){
 }
 function drawSled(dt){
   const game=state.sled;
+  if(game.type==='present'){drawPresent(game,dt);return}
   const self=game.racers.find(r=>r.id===session.id);
   const serverNow=Date.now()+serverOffset;
   const seconds=Math.max(0,(game.deadline-serverNow)/1000);
@@ -835,6 +922,31 @@ function drawSled(dt){
     const turn=view.bearing;
     $('sledArrow').style.transform='rotate('+(turn*180/Math.PI)+'deg)';
     $('sledDirection').textContent=Math.abs(turn)<.3?'Receiver ahead':Math.abs(turn)>2.55?'Receiver behind':turn<0?'Receiver left':'Receiver right';
+  }
+}
+function drawPresent(game,dt){
+  const now=Date.now()+serverOffset;
+  const self=game.racers.find(r=>r.id===session.id);
+  const holder=game.racers.find(r=>r.id===game.present.holder);
+  const holding=holder?.id===session.id;
+  const ready=game.phase==='ready',ended=game.phase==='ended';
+  $('sledHud').hidden=false;
+  $('sledTouch').hidden=!self?.alive||ended||sledLobbyOpen;
+  $('sledDeliver').hidden=true;
+  $('sledTimer').textContent=ended?'ROUND OVER':Math.ceil(Math.max(0,((ready?game.go:game.deadline)-now)/1000))+'s';
+  const carrier=state.players.find(p=>p.id===holder?.id)?.name??'The carrier';
+  const instruction=ready?'Get ready · Grab the present in the center'
+    :ended?(game.winner===session.id?'You won!':'See the final scores in the room.')
+    :holding?'You have it · Keep moving'
+    :holder?carrier+' has it · Ram their sled to steal':'Drive over the loose present';
+  $('sledStatus').textContent=instruction+(self?' · '+self.score.toFixed(1)+' / '+presentGoal+'s held':' · Spectating');
+  presentArena??=makeSledArena(character,true);
+  const view=presentArena.draw(renderer,game,session.id,now,dt,sledInput());
+  $('sledSpeed').textContent=(view?Math.round(view.speed*3.6):0)+' km/h';
+  $('sledNav').hidden=!view?.target||!self?.alive||ended;
+  if(view?.target){
+    $('sledArrow').style.transform='rotate('+(view.bearing*180/Math.PI)+'deg)';
+    $('sledDirection').textContent=holder?'Carrier':'Present';
   }
 }
 document.querySelectorAll('[data-sled-key]').forEach(button=>{
