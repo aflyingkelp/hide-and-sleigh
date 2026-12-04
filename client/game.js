@@ -1,7 +1,7 @@
 import * as T from './three.module.js';
 import {boxes,props,buildings,trees,lamps,TYPES,blocked,spawn,rocketCooldown,tauntNames,trapBeats,trapWindow,trapDuration} from './world.js';
-import {makeSledArena} from './sled.js?v=20';
-import {presentGoal} from './sled-rules.js?v=20';
+import {makeSledArena} from './sled.js?v=22';
+import {presentGoal,sledOuter} from './sled-rules.js?v=22';
 import {makeSantaMaze} from './santa.js?v=20';
 import {santaRushTasks,santaTasks} from './santa-rules.js?v=20';
 const $=id=>document.getElementById(id),scene=new T.Scene();scene.background=new T.Color('#010205');scene.fog=new T.FogExp2('#010205',.023);
@@ -946,12 +946,14 @@ function drawPresent(game,dt){
   $('sledDeliver').hidden=true;
   $('sledTimer').textContent=ended?'ROUND OVER':Math.ceil(Math.max(0,((ready?game.go:game.deadline)-now)/1000))+'s';
   const carrier=state.players.find(p=>p.id===holder?.id)?.name??'The carrier';
+  const protectedNow=game.present.guardUntil>now;
   const instruction=ready?'Get ready · Grab the present in the center'
     :ended?(game.winner===session.id?'You won!':'See the final scores in the room.')
-    :holding?'You have it · Keep moving'
-    :holder?carrier+' has it · Ram their sled to steal':'Drive over the loose present';
+    :holding?(protectedNow?'You have it · Briefly protected':'You have it · Dodge other sleds')
+    :holder?carrier+(protectedNow?' is briefly protected':' has it · Touch their sled to tag'):'Drive over the loose present';
   $('sledStatus').textContent=instruction+(self?' · '+self.score.toFixed(1)+' / '+presentGoal+'s held':' · Spectating');
-  presentArena??=makeSledArena(character,true);
+  const radius=game.outer??sledOuter;
+  if(presentArena?.outer!==radius)presentArena=makeSledArena(character,true,radius);
   const view=presentArena.draw(renderer,game,session.id,now,dt,sledInput());
   $('sledSpeed').textContent=(view?Math.round(view.speed*3.6):0)+' km/h';
   $('sledNav').hidden=!view?.target||!self?.alive||ended;

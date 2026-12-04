@@ -6,6 +6,8 @@ export const sledBlast=1600;
 export const sledRadius=2;
 export const sledStep=32;
 export const presentGoal=20;
+export const presentOuter=16;
+export const sledInputTimeout=1800;
 const sledLane=18.5;
 
 export function newSledMatch(ids,now){
@@ -32,43 +34,66 @@ function sledHeat(match,now){
   });
   return match;
 }
-// The small rink favors controllable turns with a little ice drift.
-export function driveSled(racer,turn,throttle,dt,hollow=false){
+export function driveSled(racer,turn,throttle,dt,hollow=false,outer=sledOuter){
   const steps=Math.max(1,Math.ceil(dt*120));
-  for(let i=0;i<steps;i++)driveSledStep(racer,turn,throttle,dt/steps,hollow);
+  for(let i=0;i<steps;i++)driveSledStep(racer,turn,throttle,dt/steps,hollow,outer);
 }
-function driveSledStep(racer,turn,throttle,dt,hollow){
+function driveSledStep(racer,turn,throttle,dt,hollow,outer){
   const speed=Math.hypot(racer.vx,racer.vz);
-  const desiredTurn=turn*(.9+.48*Math.min(speed/9,1));
-  racer.turnRate=(racer.turnRate||0)+(desiredTurn-(racer.turnRate||0))*(1-Math.exp(-dt*8));
+  const signedSpeed=-racer.vx*Math.sin(racer.yaw)-racer.vz*Math.cos(racer.yaw);
+  const desiredTurn=turn*(1.35+.78*Math.min(speed/8,1))*(signedSpeed<-.5?-1:1);
+  racer.turnRate=(racer.turnRate||0)+(desiredTurn-(racer.turnRate||0))*(1-Math.exp(-dt*12));
   racer.yaw-=racer.turnRate*dt;
   const forwardX=-Math.sin(racer.yaw),forwardZ=-Math.cos(racer.yaw);
   const along=racer.vx*forwardX+racer.vz*forwardZ;
-  const grip=Math.exp(-dt*(throttle<0?4.8:3.45));
-  const drag=Math.exp(-dt*(throttle<0&&along>.85?5:throttle===0?1.15:.35));
-  const acceleration=throttle>1?21:throttle>0?17:throttle<0&&along<.85?-5:0;
-  racer.vx=((racer.vx-along*forwardX)*grip+along*forwardX)*drag+forwardX*acceleration*dt;
-  racer.vz=((racer.vz-along*forwardZ)*grip+along*forwardZ)*drag+forwardZ*acceleration*dt;
-  const nextSpeed=Math.hypot(racer.vx,racer.vz);
-  const limit=throttle>1?17.5:throttle<0&&along<0?5.5:13.5;
-  if(nextSpeed>limit){
-    const speed=limit+(nextSpeed-limit)*Math.exp(-dt*26);
-    racer.vx*=speed/nextSpeed;racer.vz*=speed/nextSpeed;
-  }
+  const grip=Math.exp(-dt*8.5);
+  const cap=throttle>1?17.5:13.5;
+  let forward=along;
+  if(throttle>0)forward=along>cap?cap+(along-cap)*Math.exp(-dt*7):Math.min(cap,along+(throttle>1?25:20)*dt);
+  else if(throttle<0)forward=along>0?Math.max(0,along-24*dt):Math.max(-4.3,along-8*dt);
+  else forward=along*Math.exp(-dt*1.65);
+  racer.vx=(racer.vx-along*forwardX)*grip+forward*forwardX;
+  racer.vz=(racer.vz-along*forwardZ)*grip+forward*forwardZ;
   racer.x+=racer.vx*dt;racer.z+=racer.vz*dt;
+  clampSledToRink(racer,hollow,outer);
+}
+export function clampSledToRink(racer,hollow,outer){
   const radial=Math.hypot(racer.x,racer.z);
-  if(hollow&&radial<sledInner+.57&&radial>.001){
-    const nx=racer.x/radial,nz=racer.z/radial;
-    const inward=Math.min(0,racer.vx*nx+racer.vz*nz);
-    racer.x=nx*(sledInner+.57);racer.z=nz*(sledInner+.57);
-    racer.vx-=inward*nx;racer.vz-=inward*nz;
+  const edge=radial>outer-.63?outer-.63:hollow&&radial<sledInner+.57?sledInner+.57:radial;
+  if(edge===radial)return;
+  const nx=radial>0?racer.x/radial:1,nz=radial>0?racer.z/radial:0;
+  const normalSpeed=racer.vx*nx+racer.vz*nz;
+  const blockedSpeed=edge<radial?Math.max(0,normalSpeed):Math.min(0,normalSpeed);
+  racer.x=nx*edge;racer.z=nz*edge;
+  racer.vx-=blockedSpeed*nx;racer.vz-=blockedSpeed*nz;
+}
+export function sledAngleDelta(from,to){
+  const delta=to-from;
+  return Math.atan2(Math.sin(delta),Math.cos(delta));
+}
+export function followSledPose(visual,motion,target,dt,hollow,outer){
+  // Preserve the current frame's drive motion, then pay down position error separately.
+  const travel=Math.hypot(motion.x,motion.z);
+  visual.x+=motion.x;visual.z+=motion.z;
+  const errorX=target.x-visual.x,errorZ=target.z-visual.z;
+  const distance=Math.hypot(errorX,errorZ);
+  const ease=1-Math.exp(-dt*5);
+  if(distance>0){
+    const budget=travel>.001?Math.min(2.4*dt,travel*.34):2.4*dt;
+    const correction=Math.min(ease,budget/distance);
+    visual.x+=errorX*correction;visual.z+=errorZ*correction;
   }
-  if(radial>sledOuter-.63){
-    const nx=racer.x/radial,nz=racer.z/radial;
-    const outward=Math.max(0,racer.vx*nx+racer.vz*nz);
-    racer.x=nx*(sledOuter-.63);racer.z=nz*(sledOuter-.63);
-    racer.vx-=1.04*outward*nx;racer.vz-=1.04*outward*nz;
-  }
+  visual.yaw+=motion.yaw;
+  const yawError=sledAngleDelta(visual.yaw,target.yaw);
+  const yawBudget=Math.abs(motion.yaw)>.002?Math.abs(motion.yaw)*.35:.8*dt;
+  visual.yaw+=Math.sign(yawError)*Math.min(Math.abs(yawError)*ease,yawBudget);
+  visual.vx=target.vx;visual.vz=target.vz;
+  clampSledToRink(visual,hollow,outer);
+}
+function driveSledFromInput(racer,at,hollow,outer,carrier=false){
+  const fresh=at-racer.inputAt<sledInputTimeout;
+  const throttle=fresh?-racer.az:0;
+  driveSled(racer,fresh?racer.ax:0,carrier?Math.min(1,throttle):throttle,sledStep/1000,hollow,outer);
 }
 function finishSledHeat(match,at){
   const racers=match.racers.filter(r=>r.alive);
@@ -104,21 +129,18 @@ export function advanceSled(match,now){
       }
     }
     if(match.phase==='rush'&&at>=match.deadline){finishSledHeat(match,at);continue}
-    for(const r of match.racers.filter(r=>r.alive)){
-      const steer=at-r.inputAt<380;
-      driveSled(r,steer?r.ax:0,steer?-r.az:0,sledStep/1000,match.phase==='lap');
-    }
+    for(const r of match.racers)if(r.alive)driveSledFromInput(r,at,match.phase==='lap',sledOuter);
   }
   return match;
 }
 export function newPresentMatch(ids,now){
   const racers=ids.map((id,i)=>{
     const angle=(i+.31)*2*Math.PI/ids.length;
-    return {id,alive:true,score:0,x:12*Math.sin(angle),z:12*Math.cos(angle),yaw:angle,
+    return {id,alive:true,score:0,x:9*Math.sin(angle),z:9*Math.cos(angle),yaw:angle,
       vx:0,vz:0,turnRate:0,ax:0,az:0,inputAt:now};
   });
   return {type:'present',phase:'ready',heat:now,start:now,tick:now,go:now+3000,deadline:now+93000,
-    winner:null,racers,receivers:[],blasts:[],present:{x:0,z:0,holder:null,guardUntil:0}};
+    winner:null,outer:presentOuter,racers,receivers:[],blasts:[],present:{x:0,z:0,holder:null,guardUntil:0}};
 }
 function endPresentMatch(match,racers){
   const score=Math.max(0,...racers.map(r=>r.score));
@@ -141,17 +163,12 @@ export function advancePresentMatch(match,now,ids){
     if(at<match.go)continue;
     if(at>=match.deadline){endPresentMatch(match,racers);return}
     match.phase='running';
-    let holder=racers.find(r=>r.id===gift.holder);
+    const holder=racers.find(r=>r.id===gift.holder);
     if(holder){
       holder.score=(Math.round(holder.score*1000)+sledStep)/1000;
       if(holder.score>=presentGoal){holder.score=presentGoal;endPresentMatch(match,racers);return}
     }
-    for(const r of racers){
-      const steer=at-r.inputAt<380;
-      // A carrier is slightly slower, so a good pursuit can close the gap.
-      const throttle=steer?-r.az:0;
-      driveSled(r,steer?r.ax:0,r===holder&&throttle>1?1:throttle,sledStep/1000);
-    }
+    for(const r of racers)driveSledFromInput(r,at,false,match.outer??sledOuter,r===holder);
     if(holder)Object.assign(gift,{x:holder.x,z:holder.z});
     if(at<gift.guardUntil)continue;
     let next=null,best=Infinity;
@@ -159,20 +176,11 @@ export function advancePresentMatch(match,now,ids){
       if(r===holder)continue;
       const dx=gift.x-r.x,dz=gift.z-r.z;
       const distance=Math.hypot(dx,dz);
-      if(distance>1.85||distance>=best)continue;
-      if(holder){
-        const front=-Math.sin(r.yaw)*dx-Math.cos(r.yaw)*dz;
-        if(front<distance*.33||Math.hypot(r.vx,r.vz)<3)continue;
-      }
+      if(distance>(holder?2.1:1.85)||distance>=best)continue;
+      if(holder&&r.vx*dx+r.vz*dz<=.5*distance)continue;
       next=r;best=distance;
     }
-    if(next){
-      if(holder){
-        holder.vx-=Math.sin(next.yaw)*4;
-        holder.vz-=Math.cos(next.yaw)*4;
-      }
-      Object.assign(gift,{holder:next.id,x:next.x,z:next.z,guardUntil:at+1450});
-    }
+    if(next)Object.assign(gift,{holder:next.id,x:next.x,z:next.z,guardUntil:at+(holder?1800:1000)});
   }
 }
 export function deliverSledGift(match,id){
@@ -188,7 +196,7 @@ export function deliverSledGift(match,id){
 }
 export function steerSled(match,id,x,z,now){
   const racer=match.racers.find(r=>r.id===id&&r.alive);
-  if(!racer)return;
+  if(!racer||now<racer.inputAt)return;
   racer.ax=Number.isFinite(x)?Math.max(-1,Math.min(1,x)):0;
   racer.az=Number.isFinite(z)?Math.max(-2,Math.min(1,z)):0;
   racer.inputAt=now;
